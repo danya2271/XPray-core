@@ -226,21 +226,25 @@ type UDPReader struct {
 	lastAddr string
 	lastDest net.Destination
 
-	packet [1500]byte
+	packet [hysteria.MaxDatagramFrameSize]byte
 	msg    UDPMessage
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {
 	for {
-		n, err := r.reader.Read(r.packet[:])
+		readBuf := p
+		if len(readBuf) < hysteria.MaxDatagramFrameSize {
+			readBuf = r.packet[:]
+		}
+
+		n, err := r.reader.Read(readBuf)
 		if err != nil {
 			return 0, nil, err
 		}
 
-		if err := parseUDPMessage(r.packet[:n], r.lastAddr, &r.msg); err != nil {
+		if err := parseUDPMessage(readBuf[:n], r.lastAddr, &r.msg); err != nil {
 			continue
 		}
-
 		msg := &r.msg
 		if msg.FragCount > 1 {
 			// The defragger keeps fragments between calls, so they must not alias packet.
