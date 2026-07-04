@@ -103,27 +103,21 @@ type InterConn struct {
 	local  net.Addr
 	remote net.Addr
 
-	id     uint32
-	ch     chan []byte
-	time   time.Time
-	mutex  sync.Mutex
-	closed atomic.Bool
+	id       uint32
+	ch       chan []byte
+	lastSeen atomic.Int64
+	closed   atomic.Bool
 
 	write func(p []byte) error
 	close func()
 }
 
 func (c *InterConn) Time() time.Time {
-	c.mutex.Lock()
-	v := c.time
-	c.mutex.Unlock()
-	return v
+	return time.Unix(0, c.lastSeen.Load())
 }
 
 func (c *InterConn) Update() {
-	c.mutex.Lock()
-	c.time = time.Now()
-	c.mutex.Unlock()
+	c.lastSeen.Store(time.Now().UnixNano())
 }
 
 func (c *InterConn) Read(p []byte) (int, error) {
@@ -252,6 +246,7 @@ func (m *udpSessionManager) udp() (*InterConn, error) {
 		id: m.next,
 		ch: make(chan []byte, udpMessageChanSize),
 	}
+	udpConn.Update()
 	udpConn.write = m.conn.SendDatagram
 	udpConn.close = func() {
 		m.Lock()
@@ -290,10 +285,10 @@ func (m *udpSessionManager) feed(id uint32, d []byte) {
 			local:  m.conn.LocalAddr(),
 			remote: m.conn.RemoteAddr(),
 
-			id:   id,
-			ch:   make(chan []byte, udpMessageChanSize),
-			time: time.Now(),
+			id: id,
+			ch: make(chan []byte, udpMessageChanSize),
 		}
+		udpConn.Update()
 		udpConn.write = m.conn.SendDatagram
 		udpConn.close = func() {
 			m.Lock()
