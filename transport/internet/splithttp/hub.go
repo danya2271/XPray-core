@@ -48,13 +48,9 @@ type requestHandler struct {
 
 type httpSession struct {
 	uploadQueue *uploadQueue
-	// for as long as the GET request is not opened by the client, this will be
-	// open ("undone"), and the session may be expired within a certain TTL.
-	// after the client connects, this becomes "done" and the session lives as
-	// long as the GET request.
-	isFullyConnected *done.Instance
 	// ensures at most one GET binds to uploadQueue
 	isGETBound atomic.Bool
+	reapTimer  *time.Timer
 }
 
 func (h *requestHandler) upsertSession(sessionId string) *httpSession {
@@ -74,24 +70,17 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 	}
 
 	s := &httpSession{
-		uploadQueue:      NewUploadQueue(h.ln.config.GetNormalizedScMaxBufferedPosts()),
-		isFullyConnected: done.New(),
+		uploadQueue: NewUploadQueue(h.ln.config.GetNormalizedScMaxBufferedPosts()),
 	}
 
-	h.sessions.Store(sessionId, s)
-
-	shouldReap := done.New()
-	time.AfterFunc(30*time.Second, func() {
-		shouldReap.Close()
-	})
-	go func() {
-		select {
-		case <-shouldReap.Wait():
-			h.sessions.Delete(sessionId)
-			s.uploadQueue.Close()
-		case <-s.isFullyConnected.Wait():
+	s.reapTimer = time.AfterFunc(30*time.Second, func() {
+		if !s.isGETBound.CompareAndSwap(false, true) {
+			return
 		}
-	}()
+		h.sessions.Delete(sessionId)
+		s.uploadQueue.Close()
+	})
+	h.sessions.Store(sessionId, s)
 
 	return s
 }
@@ -343,7 +332,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			}
 			// after GET is done, the connection is finished. disable automatic
 			// session reaping, and handle it in defer
-			currentSession.isFullyConnected.Close()
+			currentSession.reapTimer.Stop()
 			defer h.sessions.Delete(sessionId)
 		}
 
