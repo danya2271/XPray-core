@@ -45,6 +45,9 @@ func mergeConfigs(files []*configpb.ConfigSource) (*conf.Config, error) {
 		if file.Format == "json" && UseStrictJSON {
 			decoder = DecodeJSONConfigStrict
 		}
+		if decoder == nil {
+			return nil, errors.New("unsupported config format: ", file.Format)
+		}
 		c, err := decoder(r)
 		if err != nil {
 			return nil, errors.New("failed to decode config: ", file).Base(err)
