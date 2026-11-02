@@ -48,8 +48,9 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 		h.Lock()
 		defer h.Unlock()
 
+		udpEnabled := h.addConn != nil
 		if h.auth {
-			w.Header().Set(ResponseHeaderUDPEnabled, strconv.FormatBool(h.validator != nil))
+			w.Header().Set(ResponseHeaderUDPEnabled, strconv.FormatBool(udpEnabled))
 			w.Header().Set(CommonHeaderCCRX, strconv.FormatUint(h.quicParams.BrutalDown, 10))
 			w.Header().Set(CommonHeaderPadding, AuthResponsePadding.String())
 			w.WriteHeader(StatusAuthOK)
@@ -99,7 +100,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 				panic(quicParams.Congestion)
 			}
 
-			if h.validator != nil {
+			if udpEnabled {
 				udpSM := &udpSessionManager{
 					ctx:  ContextWithUser(h.ctx, h.user),
 					conn: h.conn,
@@ -112,7 +113,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 				go udpSM.run()
 			}
 
-			w.Header().Set(ResponseHeaderUDPEnabled, strconv.FormatBool(h.validator != nil))
+			w.Header().Set(ResponseHeaderUDPEnabled, strconv.FormatBool(udpEnabled))
 			w.Header().Set(CommonHeaderCCRX, strconv.FormatUint(h.quicParams.BrutalDown, 10))
 			w.Header().Set(CommonHeaderPadding, AuthResponsePadding.String())
 			w.WriteHeader(StatusAuthOK)
