@@ -200,6 +200,10 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			Addr:      addr,
 			Data:      b.Bytes(),
 		}
+		if len(msg.Data) > hysteria.MaxUDPSize {
+			buf.ReleaseMulti(mb[i:])
+			return go_errors.New("UDP datagram exceeds maximum size")
+		}
 
 		err := w.SendMessage(msg)
 		if errTooLarge, ok := go_errors.AsType[*quic.DatagramTooLargeError](err); ok {
