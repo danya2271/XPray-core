@@ -434,7 +434,7 @@ func (d *dialer) Close() error {
 
 func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	streamSettings := d.settings
-	if nativeRequested() {
+	if nativeRequested(streamSettings) {
 		return nativeDial(ctx, dest, streamSettings)
 	}
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)

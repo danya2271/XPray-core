@@ -2,7 +2,6 @@ package hysteria
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"github.com/xtls/xray-core/app/policy"
@@ -25,7 +24,6 @@ type Server struct {
 	config        *ServerConfig
 	validator     *account.Validator
 	policyManager *policy.Instance
-	nativeBackend bool
 }
 
 func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
@@ -52,7 +50,6 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 		config:        config,
 		validator:     validator,
 		policyManager: instance.Policy,
-		nativeBackend: os.Getenv("XRAY_HYSTERIA_NATIVE") == "1",
 	}, nil
 }
 
@@ -61,16 +58,10 @@ func (s *Server) ListenerContext(ctx context.Context) context.Context {
 }
 
 func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
-	if s.nativeBackend {
-		return errors.New("native prototype user changes require restarting the inbound")
-	}
 	return s.validator.Add(user)
 }
 
 func (s *Server) RemoveUser(ctx context.Context, email string) error {
-	if s.nativeBackend {
-		return errors.New("native prototype user changes require restarting the inbound")
-	}
 	return s.validator.DelByEmail(email)
 }
 
