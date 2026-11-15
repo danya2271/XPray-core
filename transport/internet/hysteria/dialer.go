@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -435,6 +434,9 @@ func (d *dialer) Close() error {
 
 func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	streamSettings := d.settings
+	if nativeRequested() {
+		return nativeDial(ctx, dest, streamSettings)
+	}
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	if tlsConfig == nil {
 		return nil, errors.New("tls config is nil")

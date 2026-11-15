@@ -407,3 +407,10 @@ func (l *finalMaskTCPListener) Accept() (net.Conn, error) {
 	}
 	return conn, nil
 }
+
+// UDPMasks returns the configured masks for native transport capability checks.
+func (fm FinalMask) UDPMasks() []UDPMask {
+	return slices.Clone(fm.udpMasks)
+}
+
+func (fm FinalMask) HasTCPMasks() bool { return len(fm.tcpMasks) != 0 }
