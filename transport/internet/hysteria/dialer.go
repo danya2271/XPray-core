@@ -597,14 +597,14 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 				return nativeDial(nativeCtx, dest, streamSettings)
 			},
 			func(goCtx context.Context) (stat.Connection, error) {
-				return dialGo(goCtx, dest, streamSettings)
+				return d.dialGo(goCtx, dest, streamSettings)
 			},
 		)
 	}
-	return dialGo(ctx, dest, streamSettings)
+	return d.dialGo(ctx, dest, streamSettings)
 }
 
-func dialGo(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+func (d *dialer) dialGo(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
 	tlsConfig := tls.ConfigFromStreamSettings(streamSettings)
 	if tlsConfig == nil {
 		return nil, errors.New("tls config is nil")

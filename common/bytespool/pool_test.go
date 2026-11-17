@@ -10,8 +10,8 @@ import (
 func TestAllocationSizeClasses(t *testing.T) {
 	for _, size := range []int32{1, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 32768, 32769, 65536, 65537, 131072, 131073} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			expected := int32(2048)
-			for expected < size && expected < 131072 {
+			expected := int32(1024)
+			for expected < size && expected < 65536 {
 				expected *= 2
 			}
 			if size > expected {

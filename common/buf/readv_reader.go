@@ -57,11 +57,14 @@ type ReadVReader struct {
 	mr      multiReader
 	alloc   allocStrategy
 	counter stats.Counter
+	nBytes  int32
+	readErr error
+	read    func(uintptr) bool
 }
 
 // NewReadVReader creates a new ReadVReader.
 func NewReadVReader(reader io.Reader, rawConn syscall.RawConn, counter stats.Counter) *ReadVReader {
-	return &ReadVReader{
+	result := &ReadVReader{
 		Reader:  reader,
 		rawConn: rawConn,
 		alloc: allocStrategy{
@@ -70,22 +73,32 @@ func NewReadVReader(reader io.Reader, rawConn syscall.RawConn, counter stats.Cou
 		mr:      newMultiReader(),
 		counter: counter,
 	}
+	result.read = result.readReady
+	return result
+}
+
+func (r *ReadVReader) readReady(fd uintptr) bool {
+	n, err := r.mr.Read(fd)
+	r.readErr = err
+	if n < 0 {
+		return false
+	}
+	r.nBytes = n
+	return true
 }
 
 func (r *ReadVReader) readMulti() (MultiBuffer, error) {
 	bs := r.alloc.Alloc()
 
 	r.mr.Init(bs)
-	var nBytes int32
-	var readErr error
-	err := r.rawConn.Read(func(fd uintptr) bool {
-		nBytes, readErr = r.mr.Read(fd)
-		return nBytes >= 0
-	})
+	r.nBytes = 0
+	r.readErr = nil
+	err := r.rawConn.Read(r.read)
 	r.mr.Clear()
+	nBytes := r.nBytes
 
 	if err == nil {
-		err = readErr
+		err = r.readErr
 	}
 	if err != nil {
 		ReleaseMulti(MultiBuffer(bs))
