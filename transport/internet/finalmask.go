@@ -86,6 +86,7 @@ func PacketConnFromConn(conn net.Conn) (net.PacketConn, net.Addr) {
 // FinalMask wraps system dial and listen operations with optional TCP/UDP mask chains.
 // A zero-value FinalMask dials and listens directly via system dialer/listener.
 type FinalMask struct {
+	packetSetup    func(net.PacketConn)
 	SocketSettings *SocketConfig
 	OwnerCtx       context.Context
 
@@ -115,6 +116,9 @@ func (fm FinalMask) dialBaseUDPPacket(ctx context.Context, dest net.Destination)
 		return nil, nil, err
 	}
 	pktConn, addr := PacketConnFromConn(conn)
+	if fm.packetSetup != nil {
+		fm.packetSetup(pktConn)
+	}
 	return pktConn, addr, nil
 }
 
@@ -239,6 +243,9 @@ func (fm FinalMask) ListenUDP(ctx context.Context, addr net.Addr) (net.PacketCon
 		if err != nil {
 			return nil, err
 		}
+	}
+	if conn != nil && fm.packetSetup != nil {
+		fm.packetSetup(conn)
 	}
 	return fm.WrapUDPPacketConn(ctx, conn)
 }
@@ -414,3 +421,9 @@ func (fm FinalMask) UDPMasks() []UDPMask {
 }
 
 func (fm FinalMask) HasTCPMasks() bool { return len(fm.tcpMasks) != 0 }
+
+// WithPacketConnSetup tunes base UDP sockets before wrapping them in masks.
+func (fm FinalMask) WithPacketConnSetup(setup func(net.PacketConn)) FinalMask {
+	fm.packetSetup = setup
+	return fm
+}
