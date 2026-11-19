@@ -50,6 +50,7 @@ type DefaultDialerClient struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	transportConfig *Config
+	httpVersion     string
 	client          *http.Client
 	closed          atomic.Bool
 

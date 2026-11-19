@@ -195,6 +195,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 
 	clientCtx, cancel := context.WithCancel(parentCtx)
 	client := &DefaultDialerClient{
+		httpVersion:     httpVersion,
 		ctx:             clientCtx,
 		cancel:          cancel,
 		transportConfig: transportConfig,
