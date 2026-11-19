@@ -49,12 +49,18 @@ func (l Listener) Close() error {
 	return l.listener.Close()
 }
 
+// Drain sends GOAWAY and waits for existing RPCs to end on their own. Only
+// call it after the replacement can serve new connections. Close remains the
+// immediate shutdown path, e.g. if systemd is stopping the entire service.
+func (l *Listener) Drain() {
+	l.s.GracefulStop()
+}
+
 func (l Listener) Addr() net.Addr {
 	return l.listener.Addr()
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
-	grpcSettings := settings.ProtocolSettings.(*Config)
 	var addr net.Addr
 	if port == 0 {
 		addr = &net.UnixAddr{Name: address.Domain(), Net: "unix"}
@@ -65,16 +71,25 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 	if err != nil {
 		return nil, err
 	}
+
+	return ServeListener(ctx, streamListener, settings, handler), nil
+}
+
+// ServeListener attaches the gRPC transport to an already prepared listener.
+// Ownership of the listener is transferred to the gRPC server. The caller may
+// supply a paused handoff listener here to serve from a shared accept queue.
+func ServeListener(ctx context.Context, streamListener net.Listener, settings *internet.MemoryStreamConfig, handler internet.ConnHandler) *Listener {
+	grpcSettings := settings.ProtocolSettings.(*Config)
 	if config := reality.ConfigFromStreamSettings(settings); config != nil {
 		streamListener = goreality.NewListener(streamListener, config.GetREALITYConfig())
 	}
-	listener := &Listener{
-		handler:  handler,
-		ctx:      ctx,
-		listener: internet.NewOnceCloseListener(streamListener),
-	}
+	listener := &Listener{ctx: ctx, handler: handler, listener: internet.NewOnceCloseListener(streamListener)}
+
 	if settings.SocketSettings != nil {
 		listener.trustedXForwardedFor = settings.SocketSettings.TrustedXForwardedFor
+		if settings.SocketSettings.AcceptProxyProtocol {
+			errors.LogWarning(ctx, "accepting PROXY protocol")
+		}
 	}
 
 	config := tls.ConfigFromStreamSettings(settings)
@@ -93,11 +108,6 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 
 	s := grpc.NewServer(options...)
 	listener.s = s
-
-	if settings.SocketSettings != nil && settings.SocketSettings.AcceptProxyProtocol {
-		errors.LogWarning(ctx, "accepting PROXY protocol")
-	}
-
 	errors.LogDebug(ctx, "gRPC listen for service name `"+grpcSettings.getServiceName()+"` tun `"+grpcSettings.getTunStreamName()+"` multi tun `"+grpcSettings.getTunMultiStreamName()+"`")
 	encoding.RegisterGRPCServiceServerX(s, listener, grpcSettings.getServiceName(), grpcSettings.getTunStreamName(), grpcSettings.getTunMultiStreamName())
 	go func() {
@@ -106,5 +116,5 @@ func Listen(ctx context.Context, address net.Address, port net.Port, settings *i
 		}
 	}()
 
-	return listener, nil
+	return listener
 }
