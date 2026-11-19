@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"github.com/xtls/xray-core/transport/internet/handoff"
 	"sync"
 
 	c "github.com/xtls/xray-core/common/ctx"
@@ -33,6 +34,10 @@ func (w *inboundWorker) Start() error {
 	var listener internet.Listener
 	var err error
 	if w.gateway.Network == net.Network_UDP {
+		if handoff.FromContext(ctx) != nil {
+			cancel()
+			return errors.New("handoff is not supported for UDP inbound ", w.handler.Tag)
+		}
 		listener, err = w.listenUDP(ctx)
 	} else {
 		handler := func(ctx context.Context, conn stat.Connection) {
@@ -41,7 +46,7 @@ func (w *inboundWorker) Start() error {
 			}
 			go w.handle(ctx, conn)
 		}
-		listener, err = w.listenFunc(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, handler)
+		listener, err = w.listenStream(ctx, handler)
 		if err != nil {
 			if w.gateway.Network == net.Network_UNIX {
 				err = errors.New("failed to listen on unix address: ", w.gateway.Address).Base(err)
@@ -52,6 +57,9 @@ func (w *inboundWorker) Start() error {
 	}
 	if err != nil {
 		cancel()
+		if listener != nil {
+			_ = listener.Close()
+		}
 		return err
 	}
 	w.cancel = cancel
@@ -140,4 +148,53 @@ func IsLocal(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnHandler) (hubOwned internet.Listener, err error) {
+	err = func() error {
+		if w.gateway.Network == net.Network_UNIX && handoff.FromContext(ctx) != nil {
+			return errors.New("handoff is not supported for Unix inbound ", w.handler.Tag)
+		}
+		var managed *handoff.Generation
+		if generation := handoff.FromContext(ctx); generation != nil {
+			if w.handler.StreamSettings.ProtocolName == "grpc" {
+				if (w.handler.StreamSettings.FinalMask.HasTCPMasks()) || w.handler.receiverConfig.ReceiveOriginalDestination ||
+					(w.handler.StreamSettings.SocketSettings != nil && (w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol || w.handler.StreamSettings.SocketSettings.Tproxy != internet.SocketConfig_Off)) {
+					return errors.New("unsupported listener options for managed gRPC inbound ", w.handler.Tag)
+				}
+				if w.gateway.Address.Family().IsDomain() {
+					return errors.New("managed gRPC inbound requires a numeric IP: ", w.handler.Tag)
+				}
+				gate, err := generation.ClaimTCP(w.handler.Tag, w.gateway.Address.IP(), int(w.gateway.Port))
+				if err != nil {
+					return err
+				}
+				ctx = handoff.WithTCPListener(ctx, gate)
+				managed = generation
+			} else if w.handler.Tag != "api" || w.handler.StreamSettings.ProtocolName != "tcp" || w.gateway.Address.Family().IsDomain() || !w.gateway.Address.IP().IsLoopback() {
+				// A private management API may be generation-local. Public
+				// transports must all have a real admission and drain mechanism.
+				return errors.New("handoff is not supported for TCP inbound ", w.handler.Tag, " (", w.handler.StreamSettings.ProtocolName, ")")
+			}
+		}
+
+		hub, err := w.listenFunc(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, handler)
+		if err != nil {
+			return err
+		}
+		hubOwned = hub
+		if managed != nil {
+			drainer, ok := hub.(interface{ Drain() })
+			if !ok {
+
+				return errors.New("managed inbound has no drain operation ", w.handler.Tag)
+			}
+			if err := managed.AttachDrain(w.handler.Tag, int(w.gateway.Port), drainer.Drain); err != nil {
+
+				return err
+			}
+		}
+		return nil
+	}()
+	return
 }

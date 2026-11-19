@@ -4,7 +4,7 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"fmt"
-	"github.com/xtls/xray-core/core"
+	core "github.com/xtls/xray-core/core/runtime"
 	"net/http"
 	"net/url"
 	"os"

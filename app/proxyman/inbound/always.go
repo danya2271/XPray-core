@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/handoff"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -206,6 +207,9 @@ func (h *AlwaysOnInboundHandler) Start() error {
 func (h *AlwaysOnInboundHandler) start() error {
 	if err := h.Ctx.Err(); err != nil {
 		return err
+	}
+	if handoff.FromContext(h.Ctx) != nil && len(h.workers) == 0 {
+		return errors.New("handoff is not supported for inbound without a managed worker ", h.Tag)
 	}
 	// Some inbounds, such as TUN, start their own listeners.
 	if run, ok := h.Proxy.(common.Runnable); ok {
