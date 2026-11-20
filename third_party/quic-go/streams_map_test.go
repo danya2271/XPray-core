@@ -51,8 +51,10 @@ func testStreamsMapCreatingStreams(t *testing.T,
 		newTestStreamFlowController,
 		1,
 		1,
+		false,
 		perspective,
 	)
+
 	m.HandleTransportParameters(&wire.TransportParameters{
 		MaxBidiStreamNum: protocol.MaxStreamCount,
 		MaxUniStreamNum:  protocol.MaxStreamCount,
@@ -124,8 +126,10 @@ func testStreamsMapDeletingStreams(t *testing.T,
 		newTestStreamFlowController,
 		100,
 		100,
+		false,
 		perspective,
 	)
+
 	m.HandleTransportParameters(&wire.TransportParameters{
 		MaxBidiStreamNum: 10,
 		MaxUniStreamNum:  10,
@@ -187,6 +191,65 @@ func testStreamsMapDeletingStreams(t *testing.T,
 	frameQueue = frameQueue[:0]
 }
 
+func TestStreamsMapStreamCreditRelease(t *testing.T) {
+	t.Run("client", func(t *testing.T) {
+		testStreamsMapStreamCreditRelease(t, protocol.PerspectiveClient,
+			protocol.FirstIncomingBidiStreamClient,
+			protocol.FirstOutgoingBidiStreamClient,
+			protocol.FirstIncomingUniStreamClient,
+		)
+	})
+	t.Run("server", func(t *testing.T) {
+		testStreamsMapStreamCreditRelease(t, protocol.PerspectiveServer,
+			protocol.FirstIncomingBidiStreamServer,
+			protocol.FirstOutgoingBidiStreamServer,
+			protocol.FirstIncomingUniStreamServer,
+		)
+	})
+}
+
+func testStreamsMapStreamCreditRelease(t *testing.T,
+	perspective protocol.Perspective,
+	firstIncomingBidiStream protocol.StreamID,
+	firstOutgoingBidiStream protocol.StreamID,
+	firstIncomingUniStream protocol.StreamID,
+) {
+	var frameQueue []wire.Frame
+	m := newStreamsMap(
+		context.Background(),
+		NewMockStreamSender(gomock.NewController(t)),
+		func(frame wire.Frame) { frameQueue = append(frameQueue, frame) },
+		newTestStreamFlowController,
+		100,
+		100,
+		true,
+		perspective,
+	)
+	m.HandleTransportParameters(&wire.TransportParameters{MaxBidiStreamNum: 10})
+
+	// releasing the stream credit of outgoing streams is a no-op
+	_, err := m.OpenStream()
+	require.NoError(t, err)
+	m.ReleaseStreamCredit(firstOutgoingBidiStream)
+	require.NoError(t, m.DeleteStream(firstOutgoingBidiStream))
+
+	require.NoError(t, m.HandleStreamFrame(&wire.StreamFrame{StreamID: firstIncomingBidiStream}, monotime.Now()))
+	require.NoError(t, m.HandleStreamFrame(&wire.StreamFrame{StreamID: firstIncomingUniStream}, monotime.Now()))
+	_, err = m.AcceptStream(context.Background())
+	require.NoError(t, err)
+	_, err = m.AcceptUniStream(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, m.DeleteStream(firstIncomingBidiStream))
+	require.NoError(t, m.DeleteStream(firstIncomingUniStream))
+	require.Empty(t, frameQueue)
+
+	m.ReleaseStreamCredit(firstIncomingBidiStream)
+	require.Equal(t, []wire.Frame{&wire.MaxStreamsFrame{Type: protocol.StreamTypeBidi, MaxStreamNum: 101}}, frameQueue)
+	frameQueue = frameQueue[:0]
+	m.ReleaseStreamCredit(firstIncomingUniStream)
+	require.Equal(t, []wire.Frame{&wire.MaxStreamsFrame{Type: protocol.StreamTypeUni, MaxStreamNum: 101}}, frameQueue)
+}
+
 func TestStreamsMapStreamLimits(t *testing.T) {
 	t.Run("client", func(t *testing.T) {
 		testStreamsMapStreamLimits(t, protocol.PerspectiveClient)
@@ -207,6 +270,7 @@ func testStreamsMapStreamLimits(t *testing.T, perspective protocol.Perspective) 
 		newTestStreamFlowController,
 		100,
 		100,
+		false,
 		perspective,
 	)
 
@@ -300,8 +364,10 @@ func testStreamsMapHandleReceiveStreamFrames(t *testing.T, pers protocol.Perspec
 		},
 		100,
 		100,
+		false,
 		pers,
 	)
+
 	m.HandleMaxStreamsFrame(&wire.MaxStreamsFrame{Type: protocol.StreamTypeBidi, MaxStreamNum: protocol.MaxStreamCount})
 	m.HandleMaxStreamsFrame(&wire.MaxStreamsFrame{Type: protocol.StreamTypeUni, MaxStreamNum: protocol.MaxStreamCount})
 
@@ -411,8 +477,10 @@ func testStreamsMapHandleSendStreamFrames(t *testing.T, pers protocol.Perspectiv
 		},
 		100,
 		100,
+		false,
 		pers,
 	)
+
 	m.HandleMaxStreamsFrame(&wire.MaxStreamsFrame{Type: protocol.StreamTypeBidi, MaxStreamNum: protocol.MaxStreamCount})
 	m.HandleMaxStreamsFrame(&wire.MaxStreamsFrame{Type: protocol.StreamTypeUni, MaxStreamNum: protocol.MaxStreamCount})
 
@@ -491,8 +559,10 @@ func TestStreamsMapClosing(t *testing.T) {
 		newTestStreamFlowController,
 		1,
 		1,
+		false,
 		protocol.PerspectiveClient,
 	)
+
 	m.CloseWithError(assert.AnError)
 	_, err := m.OpenStream()
 	require.ErrorIs(t, err, assert.AnError)
@@ -519,8 +589,10 @@ func TestStreamsMap0RTT(t *testing.T) {
 		},
 		1,
 		1,
+		false,
 		protocol.PerspectiveClient,
 	)
+
 	// restored transport parameters
 	m.HandleTransportParameters(&wire.TransportParameters{
 		MaxBidiStreamNum: 1,
@@ -558,8 +630,10 @@ func TestStreamsMap0RTTResetStreamAt(t *testing.T) {
 				},
 				1,
 				1,
+				false,
 				protocol.PerspectiveClient,
 			)
+
 			m.HandleTransportParameters(&wire.TransportParameters{MaxBidiStreamNum: 1, MaxUniStreamNum: 1})
 			str, err := m.OpenStream()
 			require.NoError(t, err)
@@ -583,6 +657,7 @@ func TestStreamsMap0RTTRejection(t *testing.T) {
 		newTestStreamFlowController,
 		1,
 		1,
+		false,
 		protocol.PerspectiveClient,
 	)
 
@@ -602,7 +677,6 @@ func TestStreamsMap0RTTRejection(t *testing.T) {
 	// now switch to using the new streams map
 	m.UseResetMaps()
 	_, err = m.OpenStream()
-	require.Error(t, err)
 	require.ErrorIs(t, err, &StreamLimitReachedError{})
 }
 
@@ -627,8 +701,10 @@ func testStreamsMap0RTTRejectionResetStreamAt(t *testing.T, enabled bool) {
 		},
 		2,
 		1,
+		false,
 		protocol.PerspectiveClient,
 	)
+
 	m.HandleTransportParameters(&wire.TransportParameters{EnableResetStreamAt: true})
 	m.ResetFor0RTT()
 

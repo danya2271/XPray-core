@@ -2,7 +2,6 @@ package qlog
 
 import (
 	"bytes"
-	"encoding/json"
 	"testing"
 
 	"github.com/apernet/quic-go/internal/protocol"
@@ -11,31 +10,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func checkHeader(t *testing.T, hdr *PacketHeader, expected map[string]any) {
+func checkHeader(t *testing.T, hdr *PacketHeader, expected string) {
 	t.Helper()
 
 	var buf bytes.Buffer
 	enc := jsontext.NewEncoder(&buf)
 	require.NoError(t, hdr.encode(enc))
-	data := buf.Bytes()
-	require.True(t, json.Valid(data))
-	checkEncoding(t, data, expected)
+	require.JSONEq(t, expected, buf.String())
+}
+
+func TestHeaderUnknownPacketType(t *testing.T) {
+	checkHeader(t, &PacketHeader{}, `{"packet_type":"unknown"}`)
+	checkHeader(t, &PacketHeader{PacketType: PacketTypeUnknown}, `{"packet_type":"unknown"}`)
 }
 
 func TestHeaderInitial(t *testing.T) {
 	checkHeader(t,
 		&PacketHeader{
-			PacketType:   PacketTypeInitial,
-			PacketNumber: 42,
-			Version:      protocol.Version(0xdecafbad),
+			PacketType:      PacketTypeInitial,
+			PacketNumber:    42,
+			SrcConnectionID: protocol.ZeroLengthConnectionID,
+			Version:         protocol.Version(0xdecafbad),
 		},
-		map[string]any{
-			"packet_type":   "initial",
+		`{
+			"packet_type": "initial",
 			"packet_number": 42,
-			"dcil":          0,
-			"scil":          0,
-			"version":       "decafbad",
-		},
+			"scid": "",
+			"version": "decafbad"
+		}`,
 	)
 }
 
@@ -49,41 +51,43 @@ func TestHeaderInitialWithToken(t *testing.T) {
 			Version:          protocol.Version(0xdecafbad),
 			Token:            &Token{Raw: []byte{0xde, 0xad, 0xbe, 0xef}},
 		},
-		map[string]any{
-			"packet_type":   "initial",
+		`{
+			"packet_type": "initial",
 			"packet_number": 1337,
-			"dcil":          4,
-			"dcid":          "55667788",
-			"scil":          4,
-			"scid":          "11223344",
-			"version":       "decafbad",
-			"token":         map[string]any{"data": "deadbeef"},
-		},
+			"dcid": "55667788",
+			"scid": "11223344",
+			"version": "decafbad",
+			"token": {"raw": {"data": "deadbeef"}}
+		}`,
 	)
 }
 
 func TestHeaderLongPacketNumbers(t *testing.T) {
 	t.Run("packet 0", func(t *testing.T) {
-		testHeaderPacketNumbers(t, 0)
+		testHeaderPacketNumbers(t,
+			0,
+			`{
+				"packet_type": "handshake",
+				"packet_number": 0,
+				"version": "1"
+			}`,
+		)
 	})
 
 	// This is used for events where the packet number is not yet known,
 	// e.g. the packet_buffered event.
 	t.Run("no packet number", func(t *testing.T) {
-		testHeaderPacketNumbers(t, 1)
+		testHeaderPacketNumbers(t,
+			protocol.InvalidPacketNumber,
+			`{
+				"packet_type": "handshake",
+				"version": "1"
+			}`,
+		)
 	})
 }
 
-func testHeaderPacketNumbers(t *testing.T, pn protocol.PacketNumber) {
-	expected := map[string]any{
-		"packet_type": "handshake",
-		"dcil":        0,
-		"scil":        0,
-		"version":     "1",
-	}
-	if pn != protocol.InvalidPacketNumber {
-		expected["packet_number"] = int(pn)
-	}
+func testHeaderPacketNumbers(t *testing.T, pn protocol.PacketNumber, expected string) {
 	checkHeader(t,
 		&PacketHeader{
 			PacketType:   PacketTypeHandshake,
@@ -103,15 +107,13 @@ func TestHeaderRetry(t *testing.T) {
 			Version:          protocol.Version(0xdecafbad),
 			Token:            &Token{Raw: []byte{0xde, 0xad, 0xbe, 0xef}},
 		},
-		map[string]any{
+		`{
 			"packet_type": "retry",
-			"dcil":        5,
-			"dcid":        "5566778899",
-			"scil":        4,
-			"scid":        "11223344",
-			"token":       map[string]any{"data": "deadbeef"},
-			"version":     "decafbad",
-		},
+			"dcid": "5566778899",
+			"scid": "11223344",
+			"token": {"raw": {"data": "deadbeef"}},
+			"version": "decafbad"
+		}`,
 	)
 }
 
@@ -121,14 +123,13 @@ func TestHeader1RTT(t *testing.T) {
 			PacketType:       PacketType1RTT,
 			PacketNumber:     42,
 			DestConnectionID: protocol.ParseConnectionID([]byte{0x55, 0x66, 0x77, 0x88}),
-			KeyPhaseBit:      KeyPhaseZero,
+			KeyPhaseBit:      KeyPhaseOne,
 		},
-		map[string]any{
-			"packet_type":   "1RTT",
+		`{
+			"packet_type": "1RTT",
 			"packet_number": 42,
-			"dcil":          4,
-			"dcid":          "55667788",
-			"key_phase_bit": "0",
-		},
+			"dcid": "55667788",
+			"key_phase_bit": true
+		}`,
 	)
 }

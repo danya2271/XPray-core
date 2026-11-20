@@ -5,6 +5,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/handoff"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"sync"
+	"sync/atomic"
 
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
@@ -173,9 +174,11 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 				if w.gateway.Address.Family().IsDomain() || w.handler.receiverConfig.ReceiveOriginalDestination {
 					return errors.New("managed Hysteria inbound needs a numeric IP and no original destination socket option")
 				}
+				var applicationWork atomic.Int64
 				err := generation.AttachUDP(w.handler.Tag, int(w.gateway.Port), w.gateway.Address.IP(), func(packet net.PacketConn, key [16]byte, slot byte, batch bool) (func() handoff.UDPConnectionStatus, error) {
 					hub, err := hysteria.ListenGenerationWithBatch(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(connCtx context.Context, conn stat.Connection) {
-						go w.handle(connCtx, conn)
+						applicationWork.Add(1)
+						go func() { defer applicationWork.Add(-1); w.handle(connCtx, conn) }()
 					}, packet, key, slot, batch)
 					if err != nil {
 						return nil, err
@@ -191,7 +194,20 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 				if err != nil {
 					return err
 				}
+				if drainer, ok := hubOwned.(interface{ TryDrainGeneration([16]byte) (bool, error) }); ok {
+					if err := generation.AttachUDPDrain(w.handler.Tag, int(w.gateway.Port), func(token [16]byte) (bool, error) {
+						ready, err := drainer.TryDrainGeneration(token)
+						return ready && applicationWork.Load() == 0, err
+					}); err != nil {
+						return err
+					}
+				}
 				if releaser, ok := hubOwned.(interface{ ReleaseGenerationReceive() ([]byte, error) }); ok {
+					if owner, ok := hubOwned.(interface{ AcquireGenerationReceive([16]byte) (bool, error) }); ok {
+						if err := generation.AttachUDPAcquire(w.handler.Tag, int(w.gateway.Port), owner.AcquireGenerationReceive); err != nil {
+							return err
+						}
+					}
 					return generation.AttachUDPReceiveRelease(w.handler.Tag, int(w.gateway.Port), releaser.ReleaseGenerationReceive)
 				}
 				return nil

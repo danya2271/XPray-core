@@ -144,7 +144,6 @@ func TestTransportAndDialConcurrentClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	_, err := tr.Dial(ctx, server.LocalAddr(), &tls.Config{InsecureSkipVerify: true}, nil)
-	require.Error(t, err)
 	require.ErrorIs(t, err, ErrTransportClosed)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
 
@@ -259,8 +258,8 @@ func TestTransportStatelessResetSending(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Header:  qlog.PacketHeader{PacketType: qlog.PacketType1RTT},
-					Raw:     qlog.RawInfo{Length: len(smallPacket)},
+					Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketType1RTT},
+					Raw:     qlog.RawInfo{Length: len(smallPacket), PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropUnknownConnectionID,
 				},
 			},
@@ -303,7 +302,7 @@ func TestTransportUnparseableQUICPackets(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Raw:     qlog.RawInfo{Length: 4},
+					Raw:     qlog.RawInfo{Length: 4, PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropHeaderParseError,
 				},
 			},
@@ -337,7 +336,7 @@ func TestTransportListening(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Raw:     qlog.RawInfo{Length: len(data)},
+					Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropUnknownConnectionID,
 				},
 			},
@@ -355,8 +354,8 @@ func TestTransportListening(t *testing.T) {
 		require.Equal(t,
 			[]qlogwriter.Event{
 				qlog.PacketDropped{
-					Header:  qlog.PacketHeader{PacketType: qlog.PacketTypeVersionNegotiation},
-					Raw:     qlog.RawInfo{Length: len(data)},
+					Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
+					Raw:     qlog.RawInfo{Length: len(data), PayloadLength: qlog.OmitLength},
 					Trigger: qlog.PacketDropUnexpectedPacket,
 				},
 			},
@@ -365,7 +364,6 @@ func TestTransportListening(t *testing.T) {
 
 		// only a single listener can be set
 		_, err = tr.Listen(&tls.Config{}, nil)
-		require.Error(t, err)
 		require.ErrorIs(t, err, errListenerAlreadySet)
 
 		require.NoError(t, ln.Close())
@@ -388,7 +386,6 @@ func TestTransportNonQUICPackets(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
 		_, _, err := tr.ReadNonQUICPacket(ctx, make([]byte, 1024))
-		require.Error(t, err)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 
 		data := []byte{0 /* don't set the QUIC bit */, 1, 2, 3}
@@ -438,7 +435,6 @@ func TestTransportFaultySyscallConn(t *testing.T) {
 
 	tr := &Transport{Conn: syscallconn}
 	_, err := tr.Listen(&tls.Config{}, nil)
-	require.Error(t, err)
 	require.ErrorIs(t, err, assert.AnError)
 }
 
@@ -576,7 +572,7 @@ func TestTransportDialingVersionNegotiation(t *testing.T) {
 
 	conn := &connTestHooks{
 		handshakeComplete: func() <-chan struct{} { return make(chan struct{}) },
-		run:               func() error { return &errCloseForRecreating{nextPacketNumber: 109, nextVersion: 789} },
+		run:               func() error { return &errSwitchVersion{nextPacketNumber: 109, nextVersion: 789} },
 	}
 	conn2 := &connTestHooks{
 		handshakeComplete: func() <-chan struct{} { return make(chan struct{}) },
