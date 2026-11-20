@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"github.com/xtls/xray-core/transport/internet/handoff"
+	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"sync"
 
 	c "github.com/xtls/xray-core/common/ctx"
@@ -168,7 +169,26 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 				ctx = handoff.WithTCPListener(ctx, gate)
 			}
 		} else if generation := handoff.FromContext(ctx); generation != nil {
-			if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "splithttp" {
+			if w.handler.StreamSettings.ProtocolName == "hysteria" {
+				if w.gateway.Address.Family().IsDomain() || w.handler.receiverConfig.ReceiveOriginalDestination {
+					return errors.New("managed Hysteria inbound needs a numeric IP and no original destination socket option")
+				}
+				return generation.AttachUDP(w.handler.Tag, int(w.gateway.Port), w.gateway.Address.IP(), func(packet net.PacketConn, key [16]byte, slot byte) (func() (uint64, bool), error) {
+					hub, err := hysteria.ListenGeneration(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(connCtx context.Context, conn stat.Connection) {
+						go w.handle(connCtx, conn)
+					}, packet, key, slot)
+					if err != nil {
+						return nil, err
+					}
+					listener, ok := hub.(hysteria.GenerationListener)
+					if !ok {
+						hub.Close()
+						return nil, errors.New("managed Hysteria listener does not report generation connections")
+					}
+					hubOwned = listener
+					return listener.GenerationConnections, nil
+				})
+			} else if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "splithttp" {
 				if (w.handler.StreamSettings.FinalMask.HasTCPMasks()) || w.handler.receiverConfig.ReceiveOriginalDestination ||
 					(w.handler.StreamSettings.SocketSettings != nil && (w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol || w.handler.StreamSettings.SocketSettings.Tproxy != internet.SocketConfig_Off)) {
 					return errors.New("unsupported listener options for managed stream inbound ", w.handler.Tag)
