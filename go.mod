@@ -81,3 +81,5 @@ tool (
 	google.golang.org/protobuf/cmd/protoc-gen-go
 	gotest.tools/gotestsum
 )
+
+replace github.com/apernet/quic-go => ./third_party/quic-go
