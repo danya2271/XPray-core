@@ -173,10 +173,10 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 				if w.gateway.Address.Family().IsDomain() || w.handler.receiverConfig.ReceiveOriginalDestination {
 					return errors.New("managed Hysteria inbound needs a numeric IP and no original destination socket option")
 				}
-				return generation.AttachUDP(w.handler.Tag, int(w.gateway.Port), w.gateway.Address.IP(), func(packet net.PacketConn, key [16]byte, slot byte) (func() (uint64, bool), error) {
-					hub, err := hysteria.ListenGeneration(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(connCtx context.Context, conn stat.Connection) {
+				return generation.AttachUDP(w.handler.Tag, int(w.gateway.Port), w.gateway.Address.IP(), func(packet net.PacketConn, key [16]byte, slot byte, batch bool) (func() handoff.UDPConnectionStatus, error) {
+					hub, err := hysteria.ListenGenerationWithBatch(ctx, w.gateway.Address, w.gateway.Port, w.handler.StreamSettings, func(connCtx context.Context, conn stat.Connection) {
 						go w.handle(connCtx, conn)
-					}, packet, key, slot)
+					}, packet, key, slot, batch)
 					if err != nil {
 						return nil, err
 					}
@@ -186,7 +186,7 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 						return nil, errors.New("managed Hysteria listener does not report generation connections")
 					}
 					hubOwned = listener
-					return listener.GenerationConnections, nil
+					return listener.GenerationStatus, nil
 				})
 			} else if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "splithttp" {
 				if (w.handler.StreamSettings.FinalMask.HasTCPMasks()) || w.handler.receiverConfig.ReceiveOriginalDestination ||
