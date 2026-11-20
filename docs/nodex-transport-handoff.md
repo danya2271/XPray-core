@@ -10,6 +10,11 @@ This branch provides a managed-process pilot for gRPC, XHTTP and Hysteria. It
 does not enable managed mode for a normal `xray run` or make a service restart
 seamless. Automatic retirement of a generation with Hysteria is not enabled.
 
+The [November 20 load assessment](../native/libxhysteria/HANDOFF_PERFORMANCE.md)
+finds substantial native throughput/tail regressions and application UDP loss
+with the managed ingress under load. Passing the functional process tests
+does not make this a zero-loss production rollout path.
+
 The [opt-in TCP supervisor canary](nodex-supervisor-pilot.md) drives this API
 for isolated gRPC/XHTTP configs without installing or replacing the NodeX
 production service.
