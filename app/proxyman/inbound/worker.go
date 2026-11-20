@@ -152,18 +152,29 @@ func IsLocal(ip net.IP) bool {
 
 func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnHandler) (hubOwned internet.Listener, err error) {
 	err = func() error {
-		if w.gateway.Network == net.Network_UNIX && handoff.FromContext(ctx) != nil {
-			return errors.New("handoff is not supported for Unix inbound ", w.handler.Tag)
-		}
 		var managed *handoff.Generation
-		if generation := handoff.FromContext(ctx); generation != nil {
-			if w.handler.StreamSettings.ProtocolName == "grpc" {
+		if w.gateway.Network == net.Network_UNIX {
+			managed = handoff.FromContext(ctx)
+			if managed != nil {
+				if w.handler.StreamSettings.ProtocolName != "splithttp" || !w.gateway.Address.Family().IsDomain() ||
+					(w.handler.StreamSettings.FinalMask.HasTCPMasks()) ||
+					(w.handler.StreamSettings.SocketSettings != nil && w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol) {
+					return errors.New("handoff is not supported for Unix inbound ", w.handler.Tag)
+				}
+				gate, err := managed.ClaimUnix(w.handler.Tag, w.gateway.Address.Domain())
+				if err != nil {
+					return err
+				}
+				ctx = handoff.WithTCPListener(ctx, gate)
+			}
+		} else if generation := handoff.FromContext(ctx); generation != nil {
+			if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "splithttp" {
 				if (w.handler.StreamSettings.FinalMask.HasTCPMasks()) || w.handler.receiverConfig.ReceiveOriginalDestination ||
 					(w.handler.StreamSettings.SocketSettings != nil && (w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol || w.handler.StreamSettings.SocketSettings.Tproxy != internet.SocketConfig_Off)) {
-					return errors.New("unsupported listener options for managed gRPC inbound ", w.handler.Tag)
+					return errors.New("unsupported listener options for managed stream inbound ", w.handler.Tag)
 				}
 				if w.gateway.Address.Family().IsDomain() {
-					return errors.New("managed gRPC inbound requires a numeric IP: ", w.handler.Tag)
+					return errors.New("managed stream inbound requires a numeric IP: ", w.handler.Tag)
 				}
 				gate, err := generation.ClaimTCP(w.handler.Tag, w.gateway.Address.IP(), int(w.gateway.Port))
 				if err != nil {
@@ -184,12 +195,7 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 		}
 		hubOwned = hub
 		if managed != nil {
-			drainer, ok := hub.(interface{ Drain() })
-			if !ok {
-
-				return errors.New("managed inbound has no drain operation ", w.handler.Tag)
-			}
-			if err := managed.AttachDrain(w.handler.Tag, int(w.gateway.Port), drainer.Drain); err != nil {
+			if err := attachHandoff(managed, w.handler.Tag, int(w.gateway.Port), hub); err != nil {
 
 				return err
 			}
@@ -197,4 +203,13 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 		return nil
 	}()
 	return
+}
+func attachHandoff(g *handoff.Generation, tag string, port int, hub internet.Listener) error {
+	if xhttp, ok := hub.(handoff.XHTTP); ok {
+		return g.AttachXHTTP(tag, port, xhttp)
+	}
+	if drainer, ok := hub.(interface{ Drain() error }); ok {
+		return g.AttachDrain(tag, port, drainer.Drain)
+	}
+	return errors.New("managed inbound has no drain operation ", tag)
 }
