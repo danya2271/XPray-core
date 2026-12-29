@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/http"
+	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -138,6 +139,16 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 
 	if request.Command == protocol.RequestCommandTCP {
 		dest := request.Destination()
+		if s.config.Xudp && dest == xudpTarget {
+			if s.config.AuthType != AuthType_PASSWORD || request.User == nil {
+				return errors.New("XUDP requires an authenticated SOCKS user")
+			}
+			inbound.CanSpliceCopy = 3
+			ctx = session.ContextWithAllowedNetwork(ctx, net.Network_UDP)
+			worker := multiplex.NewServerWorker(ctx, dispatcher.DispatchLink, &buf.Link{Reader: reader, Writer: buf.NewWriter(conn)})
+			<-worker.WaitClosed()
+			return nil
+		}
 		errors.LogInfo(ctx, "TCP Connect request to ", dest)
 		if inbound.Source.IsValid() {
 			ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{

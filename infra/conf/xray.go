@@ -305,8 +305,9 @@ func validateXDrive(ts proto.Message, ss *internet.StreamConfig, pl *net.PortLis
 
 // Build implements Buildable.
 func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) {
-	if c.ProxySettings != nil {
-		return nil, errors.PrintRemovedFeatureError(`outbound "proxySettings"`, `"streamSettings.sockopt.dialerProxy"`)
+	stream, err := c.outboundStream()
+	if err != nil {
+		return nil, err
 	}
 
 	senderSettings := &proxyman.SenderConfig{}
@@ -353,8 +354,8 @@ func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) 
 		senderSettings.Via = address.Build()
 	}
 
-	if c.StreamSetting != nil {
-		ss, err := c.StreamSetting.Build()
+	if stream != nil {
+		ss, err := stream.Build()
 		if err != nil {
 			return nil, errors.New("failed to build stream settings for outbound detour").Base(err)
 		}
@@ -365,12 +366,13 @@ func (c *OutboundDetourConfig) Build() (*configpb.OutboundHandlerConfig, error) 
 	if c.Settings != nil {
 		settings = ([]byte)(*c.Settings)
 	}
+	settings, err = c.outboundSettings(settings)
+	if err != nil {
+		return nil, err
+	}
 	rawConfig, err := outboundConfigLoader.LoadWithID(settings, c.Protocol)
 	if err != nil {
 		return nil, errors.New("failed to load outbound detour config for protocol ", c.Protocol).Base(err)
-	}
-	if c.LegacyMux != nil {
-		errors.LogWarning(context.Background(), `The legacy "mux" setting is ignored. To enable Multiplex for VLESS or VMess outbounds, use "settings.multiplex". If Multiplex is disabled, Xray will use ordinary outbound connections.`)
 	}
 	ts, err := rawConfig.(Buildable).Build()
 	if err != nil {
