@@ -1,4 +1,4 @@
-package conf
+package conf_test
 
 import (
 	"encoding/json"
@@ -8,10 +8,11 @@ import (
 	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/infra/conf"
 )
 
 func TestBuildRegistersInboundManagerLast(t *testing.T) {
-	config := new(Config)
+	config := new(conf.Config)
 	if err := json.Unmarshal([]byte(`{
 		"inbounds": [{
 			"listen": "127.0.0.1",

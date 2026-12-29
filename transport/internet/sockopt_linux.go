@@ -104,7 +104,7 @@ func applyOutboundSocketOptions(network string, address string, fd uintptr, conf
 
 	}
 
-	if len(config.CustomSockopt) > 0 {
+	if runtime.GOOS != "android" && len(config.CustomSockopt) > 0 {
 		for _, custom := range config.CustomSockopt {
 			if custom.System != "" && custom.System != runtime.GOOS {
 				errors.LogDebug(context.Background(), "CustomSockopt system not match: ", "want ", custom.System, " got ", runtime.GOOS)
@@ -241,7 +241,7 @@ func applyInboundSocketOptions(network string, fd uintptr, config *SocketConfig)
 				return errors.New("failed to set TCP_MAXSEG", err)
 			}
 		}
-		if len(config.CustomSockopt) > 0 {
+		if runtime.GOOS != "android" && len(config.CustomSockopt) > 0 {
 			for _, custom := range config.CustomSockopt {
 				if custom.System != "" && custom.System != runtime.GOOS {
 					errors.LogDebug(context.Background(), "CustomSockopt system not match: ", "want ", custom.System, " got ", runtime.GOOS)

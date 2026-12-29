@@ -4,7 +4,6 @@ import (
 	"flag"
 	"os"
 
-	"github.com/xtls/xray-core/main/commands/all"
 	"github.com/xtls/xray-core/main/commands/base"
 )
 
@@ -13,7 +12,7 @@ func main() {
 
 	base.RootCommand.Long = "Xray is a platform for building proxies."
 	base.RootCommand.Commands = append(base.RootCommand.Commands, cmdRun, cmdVersion)
-	base.RootCommand.Commands = append(base.RootCommand.Commands, all.Commands...)
+	registerExtraCommands()
 	base.Execute()
 }
 

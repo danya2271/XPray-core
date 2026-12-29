@@ -73,6 +73,4 @@ type readerDecoder func(io.Reader) (*conf.Config, error)
 
 var ReaderDecoderByFormat = map[string]readerDecoder{
 	"json": DecodeJSONConfig,
-	"yaml": DecodeYAMLConfig,
-	"toml": DecodeTOMLConfig,
 }

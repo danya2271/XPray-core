@@ -215,7 +215,14 @@ func getConfigFilePath(verbose bool) cmdarg.Arg {
 	}
 
 	if workingDir, err := os.Getwd(); err == nil {
-		suffixes := []string{".json", ".jsonc", ".toml", ".yaml", ".yml"}
+		suffixes := []string{".json", ".jsonc"}
+		for _, format := range []string{"toml", "yaml"} {
+			if loader := core.ConfigLoaders[format]; loader != nil {
+				for _, ext := range loader.Extension {
+					suffixes = append(suffixes, "."+ext)
+				}
+			}
+		}
 		for _, suffix := range suffixes {
 			configFile := filepath.Join(workingDir, "config"+suffix)
 			if fileExists(configFile) {

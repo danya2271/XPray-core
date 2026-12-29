@@ -50,16 +50,6 @@ var ConfigLoaders = map[string]*ConfigFormat{
 		Extension: []string{"json", "jsonc"},
 		Loader:    textConfigLoader("json", loadJSON),
 	},
-	"toml": {
-		Name:      "TOML",
-		Extension: []string{"toml"},
-		Loader:    textConfigLoader("toml", serial.LoadTOMLConfig),
-	},
-	"yaml": {
-		Name:      "YAML",
-		Extension: []string{"yaml", "yml"},
-		Loader:    textConfigLoader("yaml", serial.LoadYAMLConfig),
-	},
 }
 
 func configSources(formatName string, args cmdarg.Arg) []*ConfigSource {

@@ -8,11 +8,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 )
 
-const (
-	// Size of a regular buffer.
-	Size = 4096
-)
-
 var ErrBufferFull = errors.New("buffer is full")
 
 // ownership represents the data owner of the buffer.

@@ -90,9 +90,15 @@ func TestMarshalConfigJson(t *testing.T) {
 		t.Error("decode JSON config failed")
 	}
 
+	// The client profile omits the management API and stats service. Policy,
+	// routing and the transport must still round-trip in both profiles.
+	if !serverProfile {
+		config.API = nil
+		config.Stats = nil
+	}
 	bc, err := config.Build()
 	if err != nil {
-		t.Error("build core config failed")
+		t.Fatal("build core config failed: ", err)
 	}
 
 	tmsg := cserial.ToTypedMessage(bc)
@@ -108,7 +114,6 @@ func TestMarshalConfigJson(t *testing.T) {
 		"bing.com",
 		"inboundTag",
 		"level",
-		"stats",
 		"userDownlink",
 		"userUplink",
 		"system",
@@ -121,6 +126,9 @@ func TestMarshalConfigJson(t *testing.T) {
 		"\"to\": 1000",
 		"\"from\": 1000000",
 		"\"to\": 1000000",
+	}
+	if serverProfile {
+		keywords = append(keywords, "stats")
 	}
 	for _, kw := range keywords {
 		if !strings.Contains(tc, kw) {

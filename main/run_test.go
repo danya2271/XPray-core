@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xtls/xray-core/core"
 )
 
 func TestRunConfigCommands(t *testing.T) {
@@ -20,6 +22,9 @@ func TestRunConfigCommands(t *testing.T) {
 	}
 	dir := t.TempDir()
 	config := filepath.Join(dir, "config.yaml")
+	if core.ConfigLoaders["yaml"] == nil {
+		config = filepath.Join(dir, "config.jsonc")
+	}
 	script := filepath.Join(dir, "config.lua")
 	binary := filepath.Join(dir, "config.pb")
 	message := filepath.Join(dir, "user.tmsg")

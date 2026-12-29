@@ -1,6 +1,7 @@
 package log // import "github.com/xtls/xray-core/common/log"
 
 import (
+	"runtime"
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/serial"
@@ -29,6 +30,12 @@ func (m *GeneralMessage) String() string {
 
 // Record writes a message into log stream.
 func Record(msg Message) {
+	if runtime.GOOS == "android" {
+		return
+	}
+	if h := logHandler.Load(); h != nil {
+		(*h).Handle(msg)
+	}
 }
 
 type SeverityLogger interface {

@@ -6,6 +6,7 @@ import (
 	goerrors "errors"
 	"io"
 	"math/big"
+	"runtime"
 	"sync"
 
 	"github.com/xtls/xray-core/app/outbound"
@@ -27,6 +28,9 @@ import (
 )
 
 func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
+	if runtime.GOOS == "android" {
+		return nil, nil
+	}
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
 

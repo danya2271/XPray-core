@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"runtime"
 	"sync"
 
 	"github.com/xtls/xray-core/app/policy"
@@ -20,6 +21,9 @@ import (
 )
 
 func getStatCounter(policyManager *policy.Instance, statsManager *stats.Instance, tag string) (stats.Counter, stats.Counter) {
+	if runtime.GOOS == "android" {
+		return nil, nil
+	}
 	var uplinkCounter stats.Counter
 	var downlinkCounter stats.Counter
 

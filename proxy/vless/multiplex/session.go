@@ -193,7 +193,7 @@ var XUDPManager = struct {
 	Map map[[8]byte]*inboundFlow
 }{Map: make(map[[8]byte]*inboundFlow)}
 
-func init() { time.AfterFunc(time.Minute, scheduleXUDPSweep) }
+var startXUDPSweep = sync.OnceFunc(func() { time.AfterFunc(time.Minute, scheduleXUDPSweep) })
 
 func scheduleXUDPSweep() {
 	sweepXUDP(time.Now())
