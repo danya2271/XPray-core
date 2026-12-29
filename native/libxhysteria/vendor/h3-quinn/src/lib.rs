@@ -13,7 +13,7 @@ use std::{
 
 use bytes::{Buf, Bytes};
 
-use futures::{
+use futures_util::{
     ready,
     stream::{self},
     Stream, StreamExt,

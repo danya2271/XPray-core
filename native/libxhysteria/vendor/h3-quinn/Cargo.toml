@@ -47,8 +47,10 @@ path = "src/lib.rs"
 [dependencies.bytes]
 version = "1"
 
-[dependencies.futures]
+[dependencies.futures-util]
 version = "0.3.28"
+default-features = false
+features = ["std", "async-await"]
 
 [dependencies.h3]
 version = "0.0.8"
