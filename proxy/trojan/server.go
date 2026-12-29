@@ -22,10 +22,14 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
+
+// Older Xray clients carry Mux.Cool frames inside a regular Trojan TCP request.
+var legacyMuxTarget = net.TCPDestination(net.DomainAddress("v1.mux.cool"), 9527)
 
 // Server is an inbound connection handler that handles messages in trojan protocol.
 type Server struct {
@@ -223,6 +227,16 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	var cancel context.CancelFunc
 	ctx, cancel = c.ContextWithParents(ctx, user.Account.(*MemoryAccount).Ctx)
 	defer cancel()
+
+	if destination == legacyMuxTarget {
+		// ParseHeader has consumed the Trojan header. Keep any frames read
+		// alongside it, and dispatch each inner request as this user.
+		worker := multiplex.NewServerWorker(ctx, dispatcher.DispatchLink, &buf.Link{
+			Reader: bufferedReader, Writer: buf.NewWriter(conn),
+		})
+		<-worker.WaitClosed()
+		return nil
+	}
 
 	if destination.Network == net.Network_UDP { // handle udp request
 		return s.handleUDPPayload(ctx, sessionPolicy, &PacketReader{Reader: clientReader}, &PacketWriter{Writer: conn}, dispatcher)
