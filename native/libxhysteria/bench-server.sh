@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-native_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-repo_dir=$(CDPATH= cd -- "$native_dir/../.." && pwd)
+native_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_dir=$(CDPATH='' cd -- "$native_dir/../.." && pwd)
 output=${1:-"$repo_dir/build_assets/native-server-perf"}
 duration=${XHYS_BENCH_TIME:-2s}
 count=${XHYS_BENCH_COUNT:-3}
@@ -16,11 +16,13 @@ if [[ -n "${XHYS_BENCH_AFFINITY:-}" ]]; then
 fi
 
 mkdir -p "$output"
-output=$(CDPATH= cd -- "$output" && pwd)
+output=$(CDPATH='' cd -- "$output" && pwd)
 cd "$repo_dir"
+target_dir=${CARGO_TARGET_DIR:-"$native_dir/target"}
 cargo build --locked --release --features engine --lib --manifest-path "$native_dir/Cargo.toml"
-native_hash=$(sha256sum "$native_dir/target/release/libxhysteria.a")
-CGO_ENABLED=1 go test -c -tags 'xhysteria_native xhysteria_interop' \
+native_hash=$(sha256sum "$target_dir/release/libxhysteria.a")
+bash "$native_dir/link-go.sh" "$target_dir/release" "${OBJCOPY:-objcopy}" \
+    env CGO_ENABLED=1 go test -c -tags 'xhysteria_native xhysteria_interop' \
     -ldflags="-buildid=xhysteria-${native_hash%% *}" \
     -o "$output/interop.test" ./native/libxhysteria/interop
 git rev-parse HEAD > "$output/revision.txt"
