@@ -95,16 +95,26 @@ func TestPersistentBrokerReconnectKeepsCIDRoutesAndDescriptors(t *testing.T) {
 	}
 	check()
 	// Losing control must not lose the owner's packet channel, CID key or pins.
+	// SIGKILL is asynchronous. Recovery may only replace a confirmed-dead
+	// controller, so wait for its pidfd before racing the two clients.
+	killControl := func(identity brokerControlIdentity) {
+		t.Helper()
+		fd, err := unix.PidfdOpen(identity.PID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := waitBrokerExit(deadline, brokerClient{pid: identity.PID, startTicks: identity.StartTicks}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	previousControl := first.control.identity()
-	fd, err := unix.PidfdOpen(previousControl.PID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
-	unix.Close(fd)
-	if err != nil {
-		t.Fatal(err)
-	}
+	killControl(previousControl)
 	check() // No management command has recovered control yet.
 	_, again, err := first.command(ctx, brokerRequest{Operation: "add", Tag: "hy", Slot: 0})
 	if err != nil {
@@ -132,16 +142,7 @@ func TestPersistentBrokerReconnectKeepsCIDRoutesAndDescriptors(t *testing.T) {
 		t.Fatal("replaced persistent broker")
 	}
 	check()
-	identity := recovered.broker.control.identity()
-	fd, err = unix.PidfdOpen(identity.PID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
-	unix.Close(fd)
-	if err != nil {
-		t.Fatal(err)
-	}
+	killControl(recovered.broker.control.identity())
 	results := make(chan error, 2)
 	for _, client := range []brokerClient{first, *recovered.broker} {
 		go func(client brokerClient) {
