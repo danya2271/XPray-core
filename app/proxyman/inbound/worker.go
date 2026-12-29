@@ -2,8 +2,6 @@ package inbound
 
 import (
 	"context"
-	"github.com/xtls/xray-core/transport/internet/handoff"
-	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"sync"
 	"sync/atomic"
 
@@ -12,6 +10,8 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/handoff"
+	"github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -158,7 +158,7 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 		if w.gateway.Network == net.Network_UNIX {
 			managed = handoff.FromContext(ctx)
 			if managed != nil {
-				if w.handler.StreamSettings.ProtocolName != "splithttp" || !w.gateway.Address.Family().IsDomain() ||
+				if w.handler.StreamSettings.ProtocolName != "xhttp" || !w.gateway.Address.Family().IsDomain() ||
 					(w.handler.StreamSettings.FinalMask.HasTCPMasks()) ||
 					(w.handler.StreamSettings.SocketSettings != nil && w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol) {
 					return errors.New("handoff is not supported for Unix inbound ", w.handler.Tag)
@@ -211,7 +211,7 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 					return generation.AttachUDPReceiveRelease(w.handler.Tag, int(w.gateway.Port), releaser.ReleaseGenerationReceive)
 				}
 				return nil
-			} else if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "splithttp" {
+			} else if w.handler.StreamSettings.ProtocolName == "grpc" || w.handler.StreamSettings.ProtocolName == "xhttp" {
 				if (w.handler.StreamSettings.FinalMask.HasTCPMasks()) || w.handler.receiverConfig.ReceiveOriginalDestination ||
 					(w.handler.StreamSettings.SocketSettings != nil && (w.handler.StreamSettings.SocketSettings.AcceptProxyProtocol || w.handler.StreamSettings.SocketSettings.Tproxy != internet.SocketConfig_Off)) {
 					return errors.New("unsupported listener options for managed stream inbound ", w.handler.Tag)
@@ -225,7 +225,7 @@ func (w *inboundWorker) listenStream(ctx context.Context, handler internet.ConnH
 				}
 				ctx = handoff.WithTCPListener(ctx, gate)
 				managed = generation
-			} else if w.handler.Tag != "api" || w.handler.StreamSettings.ProtocolName != "tcp" || w.gateway.Address.Family().IsDomain() || !w.gateway.Address.IP().IsLoopback() {
+			} else if w.handler.Tag != "api" || w.handler.StreamSettings.ProtocolName != "raw" || w.gateway.Address.Family().IsDomain() || !w.gateway.Address.IP().IsLoopback() {
 				// A private management API may be generation-local. Public
 				// transports must all have a real admission and drain mechanism.
 				return errors.New("handoff is not supported for TCP inbound ", w.handler.Tag, " (", w.handler.StreamSettings.ProtocolName, ")")

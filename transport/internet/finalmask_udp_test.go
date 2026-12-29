@@ -1116,7 +1116,7 @@ func TestSudokuBDD(t *testing.T) {
 func TestNoiseScriptOverRealSockets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "noise.lua")
 	script := `
-local noise = require("xray.noise")
+local noise = require("xray.finalmask.noise")
 
 function HandleNoise(plan, address)
     plan:Add("\22\3\1")

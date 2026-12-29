@@ -20,7 +20,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
 	hyproxy "github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/proxy/hysteria/account"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
@@ -67,7 +66,7 @@ func TestNativeServerDynamicUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := instance.GetFeature(inbound.ManagerType()).(inbound.Manager).GetHandler(context.Background(), "hysteria-test")
+	handler, err := instance.Inbound.GetHandler(context.Background(), "hysteria-test")
 	if err != nil {
 		t.Fatal(err)
 	}
