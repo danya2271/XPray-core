@@ -33,14 +33,6 @@ executable with CGO and `-tags xhysteria_native`. It does not use the Linux
 archive. `CARGO` and `GO` can select tool executables. Without `CARGO`, the script
 prefers `~/.cargo/bin/cargo` when available.
 
-The Linux and Android build scripts temporarily remove embedded `.llvmbc` and
-`.llvmcmd` metadata from every static archive in the linker search tree,
-including `release/deps`, before invoking Go. Go toolchains that reject LTO
-sections can then validate the native object code. The Android path uses the
-NDK's `llvm-objcopy`; Linux uses `objcopy` or `OBJCOPY`. Cargo's original archives
-are restored on success or failure. Rust's release optimization and thin LTO
-still run before this link-only normalization; Go's linker checks stay enabled.
-
 In the sibling `bypclient` checkout, `./gradlew :app:buildXrayAndroid` uses this
 script by default. The task accepts `-PandroidNdk=/path/to/ndk`, or uses the NDK
 environment variables, or finds the newest installed NDK in the Android SDK.
@@ -190,10 +182,11 @@ Wildcard dual-stack sockets normalize received IPv4 peers to Quinn's mapped IPv6
 form and do not invent destination-IP metadata. Scoped IPv6/zone addresses are
 rejected explicitly by this packet adapter.
 
-Focused compatibility checks (rebuild the release archive first):
+Focused compatibility checks (run `build-linux.sh` first):
 
 ```sh
-native_hash=$(sha256sum native/libxhysteria/target/release/libxhysteria.a)
+release=${CARGO_TARGET_DIR:-native/libxhysteria/target}/release
+native_hash=$(sha256sum "$release/libxhysteria.a")
 CGO_ENABLED=1 go test -race -tags 'xhysteria_native xhysteria_interop' \
   -ldflags="-buildid=xhysteria-${native_hash%% *}" ./native/libxhysteria/interop \
   -run '^TestNative(PacketMasks|PacketLocalHopping|HeaderRemoteHopping)$' -count=1 -timeout=300s
@@ -251,10 +244,11 @@ The existing native setup limit remains 1 MiB of serialized JSON, including
 the string body and TLS configuration; use streaming file/proxy masquerading
 for larger cover pages instead of increasing the startup allocation.
 
-Focused mixed-backend tests (rebuild the native archive first):
+Focused mixed-backend tests (run `build-linux.sh` first):
 
 ```sh
-native_hash=$(sha256sum native/libxhysteria/target/release/libxhysteria.a)
+release=${CARGO_TARGET_DIR:-native/libxhysteria/target}/release
+native_hash=$(sha256sum "$release/libxhysteria.a")
 CGO_ENABLED=1 go test -tags 'xhysteria_native xhysteria_interop' \
   -ldflags="-buildid=xhysteria-${native_hash%% *}" \
   ./transport/internet/hysteria ./native/libxhysteria/interop \
@@ -306,6 +300,44 @@ updates subsequent authentication without restarting the inbound; existing
 authenticated sessions keep their identity, matching the Go backend. Starting
 with an empty user list is supported. Direct C ABI consumers can still select
 the bounded static-user mode.
+
+## Native build cache and disk usage
+
+Use the build scripts above after changing Rust. Go recursively validates
+libraries under `#cgo -L` paths, so `link-go.sh` prepares **only** the final
+`libxhysteria.a` in a checkout-local `target/[<triple>/]release/go-link/`.
+It removes embedded `.llvmbc` and `.llvmcmd` from that copy using `objcopy`
+(`OBJCOPY` on Linux, NDK `llvm-objcopy` on Android). Cargo's archives are
+never rewritten. Thin LTO, Go's linker checks and the content-derived Rust
+build ID remain enabled. A bare `cargo build` does not refresh the cgo copy;
+use `link-go.sh` for custom builds (see the allocation example below).
+
+For temporary checkouts, set `CARGO_TARGET_DIR` to a persistent, absolute
+path dedicated to this project **before** invoking the build or Gradle.
+This allows Cargo to reuse dependencies even after the checkout is removed.
+Use separate directories for concurrent builds of different revisions.
+
+```sh
+export CARGO_TARGET_DIR="$HOME/.cache/xpray-core/cargo-target"
+bash native/libxhysteria/build-android-arm64.sh "$ANDROID_NDK_ROOT"
+```
+
+From the repository root, inspect usage and optionally clean just the
+local development/test cache, keeping release artifacts for fast rebuilds:
+
+```sh
+du -sh build_assets native/libxhysteria/target
+cargo clean --manifest-path native/libxhysteria/Cargo.toml \
+  --target-dir native/libxhysteria/target --profile dev
+```
+
+For an external cache, substitute its path after `--target-dir`. Cleaning
+forces the next test build to recompile. Development and test profiles keep
+incremental compilation but omit debug info by default; set
+`CARGO_PROFILE_DEV_DEBUG=2` to restore it. Release optimizations are unchanged.
+`build_assets/` can contain historical benchmark binaries, profiles, logs
+and source patches. Review those separately; normal builds reuse a fixed
+output path and never delete benchmark data.
 
 ## Verify
 
@@ -394,8 +426,9 @@ the resulting archive hash so its linker cache cannot reuse the normal build:
 ```sh
 cargo build --locked --release --features 'engine allocation-profile' --lib \
   --manifest-path native/libxhysteria/Cargo.toml
-native_hash=$(sha256sum native/libxhysteria/target/release/libxhysteria.a)
-bash native/libxhysteria/link-go.sh native/libxhysteria/target/release objcopy \
+release=${CARGO_TARGET_DIR:-native/libxhysteria/target}/release
+native_hash=$(sha256sum "$release/libxhysteria.a")
+bash native/libxhysteria/link-go.sh "$release" objcopy \
   env CGO_ENABLED=1 go build -tags 'xhysteria_native xray_server' \
   -ldflags="-buildid=xhysteria-${native_hash%% *}" \
   -o build_assets/xray-native-allocation-profile ./main

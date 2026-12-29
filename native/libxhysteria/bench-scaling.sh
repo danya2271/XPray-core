@@ -8,12 +8,13 @@ mkdir -p -- "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 binary=${XHYS_SCALING_BINARY:-"$output/interop.test"}
 cd "$repo_dir"
+target_dir=${CARGO_TARGET_DIR:-"$native_dir/target"}
 if [[ -z "${XHYS_SCALING_BINARY:-}" ]]; then
     cargo build --locked --release --features engine --lib \
         --manifest-path "$native_dir/Cargo.toml" > "$output/build.log" 2>&1
-    native_hash=$(sha256sum "$native_dir/target/release/libxhysteria.a")
+    native_hash=$(sha256sum "$target_dir/release/libxhysteria.a")
     printf '%s\n' "${native_hash%% *}" > "$output/native-archive.sha256"
-    bash "$native_dir/link-go.sh" "$native_dir/target/release" "${OBJCOPY:-objcopy}" \
+    bash "$native_dir/link-go.sh" "$target_dir/release" "${OBJCOPY:-objcopy}" \
         env CGO_ENABLED=1 go test -c -tags 'xhysteria_native xhysteria_interop' \
         -ldflags="-buildid=xhysteria-${native_hash%% *}" -o "$binary" \
         ./native/libxhysteria/interop >> "$output/build.log" 2>&1

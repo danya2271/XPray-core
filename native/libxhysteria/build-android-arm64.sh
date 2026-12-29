@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-native_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-repo_dir=$(CDPATH= cd -- "$native_dir/../.." && pwd)
+native_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_dir=$(CDPATH='' cd -- "$native_dir/../.." && pwd)
 ndk=${1:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}
 api=${2:-26}
 output=${3:-"$repo_dir/build_assets/xray-native-android-arm64"}
@@ -46,16 +46,17 @@ export AR_aarch64_linux_android="$AR"
 export RUSTFLAGS="${RUSTFLAGS:-} -C relocation-model=pic"
 
 cd "$repo_dir"
+target_dir=${CARGO_TARGET_DIR:-"$native_dir/target"}
 "$cargo" build --locked --release --features engine --lib \
-    --target "$target" --target-dir "$native_dir/target" \
+    --target "$target" --target-dir "$target_dir" \
     --manifest-path "$native_dir/Cargo.toml"
 
 # A content-derived build ID invalidates Go's linker cache when only Rust changed.
-archive="$native_dir/target/$target/release/libxhysteria.a"
+archive="$target_dir/$target/release/libxhysteria.a"
 native_hash=$(shasum -a 256 "$archive")
 native_hash=${native_hash%% *}
 mkdir -p -- "$(dirname -- "$output")"
-bash "$native_dir/link-go.sh" "$native_dir/target/$target/release" \
+bash "$native_dir/link-go.sh" "$target_dir/$target/release" \
     "$toolchain/llvm-objcopy" env CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
     CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-z,max-page-size=16384" \
     "$go" build -tags xhysteria_native -buildmode=pie -trimpath -buildvcs=false \

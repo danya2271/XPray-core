@@ -55,6 +55,11 @@ required-features = ["probe"]
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# Keep incremental builds, but avoid duplicating DWARF in test binaries and
+# staticlibs. Use CARGO_PROFILE_DEV_DEBUG=2 for source-level debugging.
+[profile.dev]
+debug = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
