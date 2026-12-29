@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 
-	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/fakedns"
@@ -80,7 +79,7 @@ type appConfig struct {
 	burst       *burst.Config
 	preferBurst bool
 	geodata     *geodata.Config
-	commander   *commander.Config
+	commands    commandConfig
 	metrics     *metrics.Config
 }
 
@@ -126,12 +125,12 @@ func decodeApps(config *Config) (appConfig, error) {
 			apps.burst = cfg
 		case *geodata.Config:
 			apps.geodata = cfg
-		case *commander.Config:
-			apps.commander = cfg
 		case *metrics.Config:
 			apps.metrics = cfg
 		default:
-			return apps, errors.New("unsupported app configuration: ", message.Type)
+			if !apps.commands.decode(cfg) {
+				return apps, errors.New("unsupported app configuration: ", message.Type)
+			}
 		}
 	}
 	if apps.fakeDNS != nil && apps.fakePools != nil {
@@ -271,20 +270,8 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 
 	s.AddComponents(s.Outbound)
-	if apps.commander != nil {
-		services := make([]commander.Service, 0, len(apps.commander.Service))
-		for _, message := range apps.commander.Service {
-			build, config, err := decodeConfig(message, CommandServices, "command service")
-			if err != nil {
-				return err
-			}
-			service, err := build(ctx, config)
-			if err != nil {
-				return err
-			}
-			services = append(services, service)
-		}
-		s.AddComponents(commander.New(ctx, apps.commander, services))
+	if err := apps.commands.install(s); err != nil {
+		return err
 	}
 	if apps.metrics != nil {
 		handler := metrics.NewMetricsHandler(ctx, apps.metrics, s.Outbound, s.Stats, s.Observatory)

@@ -7,6 +7,12 @@ ndk=${1:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}
 api=${2:-26}
 output=${3:-"$repo_dir/build_assets/xray-native-android-arm64"}
 
+profile=${XRAY_ANDROID_PROFILE:-slim}
+case "$profile" in
+    slim|full) ;;
+    *) printf 'XRAY_ANDROID_PROFILE must be slim or full: %s\n' "$profile" >&2; exit 1 ;;
+esac
+
 if [[ -z "$ndk" ]]; then
     printf 'Usage: bash %s <Android NDK directory> [API level] [output]\n' "$0" >&2
     exit 1
@@ -56,10 +62,22 @@ archive="$target_dir/$target/release/libxhysteria.a"
 native_hash=$(shasum -a 256 "$archive")
 native_hash=${native_hash%% *}
 mkdir -p -- "$(dirname -- "$output")"
-bash "$native_dir/link-go.sh" "$target_dir/$target/release" \
-    "$toolchain/llvm-objcopy" env CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+# bypclient patches the -tags argument below. Extend that same argument:
+# a second -tags flag would override VMess and Observatory in patched builds.
+go_cmd=(
     CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-z,max-page-size=16384" \
     "$go" build -tags xhysteria_native -buildmode=pie -trimpath -buildvcs=false \
     -ldflags="-s -w -checklinkname=0 -buildid=xhysteria-$native_hash" \
     -o "$output" ./main
+)
+if [[ "$profile" == slim ]]; then
+    for i in "${!go_cmd[@]}"; do
+        if [[ ${go_cmd[i]} == -tags ]]; then
+            go_cmd[i+1]+=' xray_slim'
+            break
+        fi
+    done
+fi
+bash "$native_dir/link-go.sh" "$target_dir/$target/release" \
+    "$toolchain/llvm-objcopy" env CGO_ENABLED=1 GOOS=android GOARCH=arm64 "${go_cmd[@]}"
 printf 'Native Android arm64 Xray binary: %s\n' "$output"

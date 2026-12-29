@@ -29,9 +29,27 @@ bash native/libxhysteria/build-android-arm64.sh "$ANDROID_NDK_ROOT"
 
 The script accepts NDK directory, API level (default 26), and output path.
 It builds the Rust archive for `aarch64-linux-android`, then links a PIE Android
-executable with CGO and `-tags xhysteria_native`. It does not use the Linux
+executable with CGO and `xhysteria_native`. It does not use the Linux
 archive. `CARGO` and `GO` can select tool executables. Without `CARGO`, the script
 prefers `~/.cargo/bin/cargo` when available.
+
+The Android script defaults to `XRAY_ANDROID_PROFILE=slim` (`xray_slim`).
+It keeps the gRPC transport but omits the management API, VLESS and VMess
+inbounds, VMess outbound, Shadowsocks (including 2022), WireGuard, TUN and
+Loopback registrations. The `bypclient` patch still enables VMess **outbound**
+and Observatory. The slim registry rejects protobuf configurations that need
+omitted components. To restore the previous registry, including for patched
+builds, set `XRAY_ANDROID_PROFILE=full` before running the build:
+
+```sh
+XRAY_ANDROID_PROFILE=full bash native/libxhysteria/build-android-arm64.sh "$ANDROID_NDK_ROOT"
+```
+
+Manual Go builds without `xray_slim` and builds with `xray_server` keep the
+full registry. With `xray_slim`, opt back into individual core registrations
+using `xray_api`, `xray_vless_inbound`, `xray_vmess_inbound`, `xray_vmess`
+(outbound), `xray_shadowsocks`, `xray_wireguard`, `xray_tun` or `xray_loopback`.
+The registry does not change the separate JSON configuration allowlist.
 
 In the sibling `bypclient` checkout, `./gradlew :app:buildXrayAndroid` uses this
 script by default. The task accepts `-PandroidNdk=/path/to/ndk`, or uses the NDK
