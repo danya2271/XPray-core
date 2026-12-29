@@ -19,7 +19,7 @@ import (
 
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"golang.org/x/sys/unix"
 )
@@ -208,7 +208,7 @@ func TestPacketRelaySplitsBatchesBeforeMaskingAndCountsMTUDrops(t *testing.T) {
 	remote.SetDeadline(time.Now().Add(2 * time.Second))
 	limited := &mtuPacketConn{PacketConn: packet, limit: 1208}
 	mask := &salamander.Config{Password: "batch-test"}
-	masked, err := finalmask.NewFinalMask(nil, []finalmask.UDPMask{mask}, nil, nil, nil, func(context.Context, net.Addr) (net.PacketConn, error) { return limited, nil }).ListenPacket(context.Background(), packet.LocalAddr())
+	masked, err := internet.NewFinalMask(nil, []internet.UDPMask{mask}, nil).WrapUDPPacketConn(context.Background(), limited)
 	if err != nil {
 		packet.Close()
 		t.Fatal(err)

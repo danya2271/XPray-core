@@ -167,7 +167,7 @@ func newPacketBroker(config brokerConfig, files []*os.File) (*packetBroker, erro
 				}
 			}
 			base := masked
-			if settings.FinalMask != nil {
+			{
 				for _, mask := range settings.FinalMask.UDPMasks() {
 					if _, owns := mask.(interface{ HandleListen() }); owns {
 						return nil, errors.New("broker network masks require explicit socket ownership integration")
@@ -175,7 +175,7 @@ func newPacketBroker(config brokerConfig, files []*os.File) (*packetBroker, erro
 				}
 				// Build the normal masks around the inherited socket once. A
 				// second bind would split reception and lose CID ownership.
-				masked, err = settings.FinalMask.WithPacketListener(func(context.Context, net.Addr) (net.PacketConn, error) { return base, nil }).ListenPacket(context.Background(), public.LocalAddr())
+				masked, err = settings.FinalMask.WrapUDPPacketConn(context.Background(), base)
 			}
 			if err == nil {
 				endpoint.ingress, err = handoff.NewUDPIngress(masked, binding.Key, 0, 4096, 30*time.Second)

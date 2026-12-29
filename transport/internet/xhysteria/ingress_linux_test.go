@@ -4,7 +4,6 @@ package xhysteria
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"encoding/json"
 	"net"
@@ -12,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"github.com/xtls/xray-core/transport/internet/handoff"
@@ -73,9 +71,9 @@ func TestNativeIngressPinsMasksAndSegmentedReply(t *testing.T) {
 			}
 			var packet net.PacketConn = client
 			if masked {
-				packet, err = finalmask.NewFinalMask(nil, []finalmask.UDPMask{
+				packet, err = internet.NewFinalMask(nil, []internet.UDPMask{
 					&salamander.Config{Password: "test-password"}, &header.Config{ID: int32(header.WIREGUARD)},
-				}, nil, nil, nil, func(context.Context, xnet.Addr) (xnet.PacketConn, error) { return client, nil }).ListenPacket(t.Context(), client.LocalAddr())
+				}, nil).WrapUDPPacketConn(t.Context(), client)
 				if err != nil {
 					t.Fatal(err)
 				}

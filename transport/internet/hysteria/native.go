@@ -24,7 +24,6 @@ import (
 
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
@@ -119,7 +118,7 @@ func nativeConfig(settings *internet.MemoryStreamConfig) (native.Config, error) 
 			return c, fmt.Errorf("native prototype does not support certificate issuing")
 		}
 	}
-	if settings.FinalMask != nil {
+	{
 		if settings.FinalMask.HasTCPMasks() {
 			return c, fmt.Errorf("native Hysteria does not support TCP finalmasks")
 		}
@@ -447,7 +446,7 @@ func nativeMasquerade(hy *Config) (*native.MasqueradeConfig, error) {
 	return &native.MasqueradeConfig{Status: uint16(status), Headers: headers, Body: hy.MasqString}, nil
 }
 
-func nativeDial(ctx context.Context, dest net.Destination, settings *internet.MemoryStreamConfig) (connection stat.Connection, resultErr error) {
+func (d *dialer) nativeDial(ctx context.Context, dest net.Destination, settings *internet.MemoryStreamConfig) (connection stat.Connection, resultErr error) {
 	if os.Getenv("XRAY_NET_DIAG") == "1" {
 		defer func() {
 			if resultErr != nil {
@@ -476,7 +475,7 @@ func nativeDial(ctx context.Context, dest net.Destination, settings *internet.Me
 	create := func(ctx context.Context) (*native.Engine, error) {
 		var raw net.Conn
 		var err error
-		if config.PacketBridge && settings.FinalMask != nil {
+		if config.PacketBridge {
 			masks := settings.FinalMask.WithPacketConnSetup(func(packet stdnet.PacketConn) { native.TunePacketSocket(packet, false, config.Diagnostic) })
 			raw, err = masks.DialUDP(ctx, dest)
 		} else {
@@ -517,7 +516,7 @@ func nativeDial(ctx context.Context, dest net.Destination, settings *internet.Me
 		return nil, err
 	}
 	if limit != 0 {
-		key := nativePoolKey{instance: core.FromContext(ctx), settings: settings, dest: dest, limit: limit, bridge: os.Getenv("XRAY_HYSTERIA_BRIDGE")}
+		key := nativePoolKey{instance: d, settings: settings, dest: dest, limit: limit, bridge: os.Getenv("XRAY_HYSTERIA_BRIDGE")}
 		pool := pooledNative.get(key)
 		conn, err := pool.open(ctx, target, create)
 		if err == stdnet.ErrClosed {
@@ -658,11 +657,11 @@ func nativeListen(ctx context.Context, address net.Address, port net.Port, setti
 		config.QUICGeneration = &native.QUICGenerationConfig{Key: ingress.key, Slot: ingress.slot}
 		config.PacketBridge = true
 		raw = ingress.packet
-	} else if config.PacketBridge && settings.FinalMask != nil {
+	} else if config.PacketBridge {
 		masks := settings.FinalMask.WithPacketConnSetup(func(packet stdnet.PacketConn) { native.TunePacketSocket(packet, true, config.Diagnostic) })
-		raw, err = masks.ListenPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
+		raw, err = masks.ListenUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)})
 	} else {
-		raw, err = internet.ListenSystemPacket(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, settings.SocketSettings)
+		raw, err = internet.ListenSystemUDP(ctx, &net.UDPAddr{IP: address.IP(), Port: int(port)}, settings.SocketSettings)
 	}
 	if err != nil {
 		return nil, err
@@ -712,7 +711,9 @@ func nativeListen(ctx context.Context, address net.Address, port net.Port, setti
 				if transmit == nil {
 					config.DisablePMTUD = true
 				}
-				engine, err := native.Start(ctx, config, file, local, nil, func(conn *native.Conn) { handler(&nativeInbound{Conn: conn, user: conn.User}) })
+				engine, err := native.Start(ctx, config, file, local, nil, func(conn *native.Conn) {
+					handler(ContextWithUser(ctx, conn.User), &nativeInbound{Conn: conn, user: conn.User})
+				})
 				if err != nil {
 					return nil, err
 				}
@@ -720,7 +721,9 @@ func nativeListen(ctx context.Context, address net.Address, port net.Port, setti
 				return finishNativeListener(engine, local, settings, masqueradeTransport), nil
 			}
 		}
-		engine, err := native.StartPacketConn(ctx, config, raw, local, nil, func(conn *native.Conn) { handler(&nativeInbound{Conn: conn, user: conn.User}) })
+		engine, err := native.StartPacketConn(ctx, config, raw, local, nil, func(conn *native.Conn) {
+			handler(ContextWithUser(ctx, conn.User), &nativeInbound{Conn: conn, user: conn.User})
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -734,7 +737,7 @@ func nativeListen(ctx context.Context, address net.Address, port net.Port, setti
 	defer file.Close()
 	local := raw.LocalAddr()
 	engine, err := native.Start(ctx, config, file, local, nil, func(conn *native.Conn) {
-		handler(&nativeInbound{Conn: conn, user: conn.User})
+		handler(ContextWithUser(ctx, conn.User), &nativeInbound{Conn: conn, user: conn.User})
 	})
 	if err != nil {
 		return nil, err

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/transport/internet"
 	native "github.com/xtls/xray-core/transport/internet/xhysteria"
 )
@@ -26,7 +25,7 @@ const nativeGlobalSessions = 16
 var nativeSessionSlots atomic.Int32
 
 type nativePoolKey struct {
-	instance *core.Instance
+	instance *dialer
 	settings *internet.MemoryStreamConfig
 	dest     net.Destination
 	limit    int

@@ -15,7 +15,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	proxy "github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"github.com/xtls/xray-core/transport/internet/handoff"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
@@ -57,7 +56,7 @@ func TestManagedGoStatusCountsUnacceptedHandshake(t *testing.T) {
 		ProtocolName: "hysteria", ProtocolSettings: &hysteria.Config{Auth: "test-auth"},
 		SecurityType: "tls", SecuritySettings: &tls.Config{Certificate: []*tls.Certificate{credential}},
 	}
-	l, err := hysteria.ListenGeneration(ctx, net.LocalHostIP, net.Port(local.Port), settings, func(stat.Connection) {},
+	l, err := hysteria.ListenGeneration(ctx, net.LocalHostIP, net.Port(local.Port), settings, func(context.Context, stat.Connection) {},
 		&holdHandshake{PacketConn: server, release: release}, [16]byte{8}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -190,26 +189,16 @@ func testHysteriaHandoff(t *testing.T, nativeA, nativeB, masked bool) {
 	defer cancel()
 	key := [16]byte{7, 8, 9}
 	routes := handoff.NewQUICRoutes(handoff.NewQUICCIDCodec(key), 0, 1024, 10*time.Second)
-	var masks *finalmask.FinalMask
+	var masks internet.FinalMask
 	if masked {
-		masks = finalmask.NewFinalMask(nil, []finalmask.UDPMask{&salamander.Config{Password: "handoff-test-mask"}},
-			nil, nil,
-			func(ctx context.Context, dest net.Destination) (net.PacketConn, net.Addr, error) {
-				dialed, err := internet.DialSystem(ctx, dest, nil)
-				if err != nil {
-					return nil, nil, err
-				}
-				return dialed.(*net.PacketConnWrapper).PacketConn, dialed.RemoteAddr(), nil
-			},
-			func(ctx context.Context, address net.Addr) (net.PacketConn, error) {
-				return internet.ListenSystemPacket(ctx, address, nil)
-			})
+		masks = internet.NewFinalMask(nil, []internet.UDPMask{&salamander.Config{Password: "handoff-test-mask"}},
+			nil)
 	}
 	address := &net.UDPAddr{IP: net.LocalHostIP.IP()}
 	var public net.PacketConn
 	var err error
-	if masks != nil {
-		public, err = masks.ListenPacket(ctx, address)
+	if masked {
+		public, err = masks.ListenUDP(ctx, address)
 	} else {
 		public, err = net.ListenUDP("udp4", address)
 	}
@@ -252,7 +241,7 @@ func testHysteriaHandoff(t *testing.T, nativeA, nativeB, masked bool) {
 			QuicParams: quicConfig, SecurityType: "tls", FinalMask: masks,
 			SecuritySettings: &tls.Config{Certificate: []*tls.Certificate{credential}},
 		}
-		l, err := hysteria.ListenGeneration(ctx, net.LocalHostIP, net.Port(local.Port), settings, func(conn stat.Connection) {
+		l, err := hysteria.ListenGeneration(ctx, net.LocalHostIP, net.Port(local.Port), settings, func(_ context.Context, conn stat.Connection) {
 			go func() {
 				defer conn.Close()
 				// The native engine handles the request and response headers
@@ -292,7 +281,12 @@ func testHysteriaHandoff(t *testing.T, nativeA, nativeB, masked bool) {
 			QuicParams: quicConfig, SecurityType: "tls", FinalMask: masks,
 			SecuritySettings: &tls.Config{PinnedPeerCertSha256: [][]byte{hash[:]}, ServerName: "localhost"},
 		}
-		conn, err := hysteria.Dial(ctx, net.UDPDestination(net.LocalHostIP, net.Port(local.Port)), settings)
+		d, err := hysteria.NewDialer(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.(io.Closer).Close() })
+		conn, err := d.Dial(ctx, net.UDPDestination(net.LocalHostIP, net.Port(local.Port)))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -30,7 +30,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
+	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/handoff"
 	native "github.com/xtls/xray-core/transport/internet/xhysteria"
 )
@@ -107,17 +107,15 @@ func TestHandoffLoadServerProcess(t *testing.T) {
 			}
 			defer public.Close()
 		} else {
-			var masks []finalmask.UDPMask
+			var masks []internet.UDPMask
 			for _, mask := range packetMasks(t, "header") {
 				value, err := mask.GetInstance()
 				if err != nil {
 					t.Fatal(err)
 				}
-				masks = append(masks, value.(finalmask.UDPMask))
+				masks = append(masks, value.(internet.UDPMask))
 			}
-			wrapped := finalmask.NewFinalMask(nil, masks, nil, nil, nil,
-				func(context.Context, xnet.Addr) (xnet.PacketConn, error) { return public, nil })
-			masked, err := wrapped.ListenPacket(context.Background(), &local)
+			masked, err := internet.NewFinalMask(nil, masks, nil).WrapUDPPacketConn(context.Background(), public)
 			if err != nil {
 				t.Fatal(err)
 			}

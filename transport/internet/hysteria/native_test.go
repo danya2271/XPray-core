@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/finalmask/mkcp/header"
 	"github.com/xtls/xray-core/transport/internet/finalmask/noise"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
@@ -228,20 +227,20 @@ func TestNativeHoppingMaskOrder(t *testing.T) {
 	mask := &salamander.Config{Password: "native-test"}
 	for _, test := range []struct {
 		name      string
-		masks     []finalmask.UDPMask
+		masks     []internet.UDPMask
 		wantError bool
 	}{
-		{"hopping", []finalmask.UDPMask{hop}, false},
-		{"salamander_then_hopping", []finalmask.UDPMask{mask, hop}, false},
-		{"wrong_order", []finalmask.UDPMask{hop, mask}, true},
-		{"duplicate_hopping", []finalmask.UDPMask{hop, hop}, true},
-		{"duplicate_salamander", []finalmask.UDPMask{mask, mask}, false},
+		{"hopping", []internet.UDPMask{hop}, false},
+		{"salamander_then_hopping", []internet.UDPMask{mask, hop}, false},
+		{"wrong_order", []internet.UDPMask{hop, mask}, true},
+		{"duplicate_hopping", []internet.UDPMask{hop, hop}, true},
+		{"duplicate_salamander", []internet.UDPMask{mask, mask}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config, err := nativeConfig(&internet.MemoryStreamConfig{
 				SecuritySettings: &tls.Config{},
 				QuicParams:       &internet.QuicParams{DisableChromeParrot: true},
-				FinalMask:        finalmask.NewFinalMask(nil, test.masks, nil, nil, nil, nil),
+				FinalMask:        internet.NewFinalMask(nil, test.masks, nil),
 			})
 			if (err != nil) != test.wantError {
 				t.Fatalf("nativeConfig error: %v, wantError=%t", err, test.wantError)
@@ -266,34 +265,34 @@ func TestNativeDirectHeaderMaskChains(t *testing.T) {
 	mask := &salamander.Config{Password: "test-password"}
 	for _, test := range []struct {
 		name   string
-		masks  []finalmask.UDPMask
+		masks  []internet.UDPMask
 		kinds  []string
 		bridge bool
 		err    bool
 	}{
-		{"dns", []finalmask.UDPMask{mask, &header.Config{ID: 0, Domain: `example\.name.com`}}, []string{"dns", "salamander"}, false, false},
-		{"dtls", []finalmask.UDPMask{mask, &header.Config{ID: 1}}, []string{"dtls", "salamander"}, false, false},
-		{"srtp", []finalmask.UDPMask{mask, &header.Config{ID: 2}}, []string{"srtp", "salamander"}, false, false},
-		{"utp", []finalmask.UDPMask{mask, &header.Config{ID: 3}}, []string{"utp", "salamander"}, false, false},
-		{"wechat", []finalmask.UDPMask{mask, &header.Config{ID: 4}}, []string{"wechat", "salamander"}, false, false},
-		{"wireguard", []finalmask.UDPMask{mask, &header.Config{ID: 5}}, []string{"wireguard", "salamander"}, false, false},
-		{"inner_header", []finalmask.UDPMask{&header.Config{ID: 5}, mask}, []string{"salamander", "wireguard"}, false, false},
-		{"header_only", []finalmask.UDPMask{&header.Config{ID: 5}}, []string{"wireguard"}, false, false},
-		{"stacked", []finalmask.UDPMask{&header.Config{ID: 1}, mask, &header.Config{ID: 4}, mask}, []string{"salamander", "wechat", "salamander", "dtls"}, false, false},
-		{"remote_hop", []finalmask.UDPMask{mask, &header.Config{ID: 5}, &udphop.Config{Remote: true, IntervalMin: 5, IntervalMax: 5, RemotePorts: []uint32{443}}}, []string{"wireguard", "salamander"}, false, false},
-		{"local_hop", []finalmask.UDPMask{mask, &header.Config{ID: 5}, &udphop.Config{Local: true, IntervalMin: 5, IntervalMax: 5}}, nil, true, false},
-		{"noise", []finalmask.UDPMask{&noise.Config{}, mask, &header.Config{ID: 5}}, nil, true, false},
-		{"too_many", slices.Repeat([]finalmask.UDPMask{&header.Config{ID: 5}}, 17), nil, true, false},
-		{"mtu_budget", slices.Repeat([]finalmask.UDPMask{&header.Config{ID: 0, Domain: "example.com"}}, 10), nil, true, false},
-		{"bad_id", []finalmask.UDPMask{&header.Config{ID: 6}}, nil, false, true},
-		{"bad_domain", []finalmask.UDPMask{&header.Config{ID: 0, Domain: strings.Repeat("x", 64)}}, nil, false, true},
+		{"dns", []internet.UDPMask{mask, &header.Config{ID: 0, Domain: `example\.name.com`}}, []string{"dns", "salamander"}, false, false},
+		{"dtls", []internet.UDPMask{mask, &header.Config{ID: 1}}, []string{"dtls", "salamander"}, false, false},
+		{"srtp", []internet.UDPMask{mask, &header.Config{ID: 2}}, []string{"srtp", "salamander"}, false, false},
+		{"utp", []internet.UDPMask{mask, &header.Config{ID: 3}}, []string{"utp", "salamander"}, false, false},
+		{"wechat", []internet.UDPMask{mask, &header.Config{ID: 4}}, []string{"wechat", "salamander"}, false, false},
+		{"wireguard", []internet.UDPMask{mask, &header.Config{ID: 5}}, []string{"wireguard", "salamander"}, false, false},
+		{"inner_header", []internet.UDPMask{&header.Config{ID: 5}, mask}, []string{"salamander", "wireguard"}, false, false},
+		{"header_only", []internet.UDPMask{&header.Config{ID: 5}}, []string{"wireguard"}, false, false},
+		{"stacked", []internet.UDPMask{&header.Config{ID: 1}, mask, &header.Config{ID: 4}, mask}, []string{"salamander", "wechat", "salamander", "dtls"}, false, false},
+		{"remote_hop", []internet.UDPMask{mask, &header.Config{ID: 5}, &udphop.Config{Remote: true, IntervalMin: 5, IntervalMax: 5, RemotePorts: []uint32{443}}}, []string{"wireguard", "salamander"}, false, false},
+		{"local_hop", []internet.UDPMask{mask, &header.Config{ID: 5}, &udphop.Config{Local: true, IntervalMin: 5, IntervalMax: 5}}, nil, true, false},
+		{"noise", []internet.UDPMask{&noise.Config{}, mask, &header.Config{ID: 5}}, nil, true, false},
+		{"too_many", slices.Repeat([]internet.UDPMask{&header.Config{ID: 5}}, 17), nil, true, false},
+		{"mtu_budget", slices.Repeat([]internet.UDPMask{&header.Config{ID: 0, Domain: "example.com"}}, 10), nil, true, false},
+		{"bad_id", []internet.UDPMask{&header.Config{ID: 6}}, nil, false, true},
+		{"bad_domain", []internet.UDPMask{&header.Config{ID: 0, Domain: strings.Repeat("x", 64)}}, nil, false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			original := slices.Clone(test.masks)
 			config, err := nativeConfig(&internet.MemoryStreamConfig{
 				SecuritySettings: &tls.Config{},
 				QuicParams:       &internet.QuicParams{DisableChromeParrot: true},
-				FinalMask:        finalmask.NewFinalMask(nil, slices.Clone(test.masks), nil, nil, nil, nil),
+				FinalMask:        internet.NewFinalMask(nil, slices.Clone(test.masks), nil),
 			})
 			if (err != nil) != test.err {
 				t.Fatalf("error=%v wantError=%t", err, test.err)
@@ -350,7 +349,7 @@ func TestNativePacketMaskLocalHoppingValidation(t *testing.T) {
 			config, err := nativeConfig(&internet.MemoryStreamConfig{
 				SecuritySettings: &tls.Config{},
 				QuicParams:       &internet.QuicParams{DisableChromeParrot: true},
-				FinalMask:        finalmask.NewFinalMask(nil, []finalmask.UDPMask{hop}, nil, nil, nil, nil),
+				FinalMask:        internet.NewFinalMask(nil, []internet.UDPMask{hop}, nil),
 			})
 			if (err != nil) != test.wantError {
 				t.Fatalf("local mask validation: error=%v wantError=%t", err, test.wantError)

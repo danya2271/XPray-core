@@ -48,7 +48,7 @@ func testXHTTPHandoff(t *testing.T, placement, mode string) {
 		socket := filepath.Join(directory, string(generation)+".sock")
 		listener, err := ListenXH(ctx, net.DomainAddress(socket), 0, &internet.MemoryStreamConfig{
 			ProtocolName: "splithttp", ProtocolSettings: config,
-		}, func(conn stat.Connection) {
+		}, func(_ context.Context, conn stat.Connection) {
 			go func() {
 				defer conn.Close()
 				var data [1]byte

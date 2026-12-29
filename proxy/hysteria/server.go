@@ -99,7 +99,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{
 			From: conn.RemoteAddr(), To: target, Status: log.AccessAccepted, Email: inbound.User.Email,
 		})
-		return dispatcher.DispatchLink(ctx, target, &transport.Link{Reader: reader, Writer: writer})
+		return dispatcher.DispatchLink(ctx, target, &buf.Link{Reader: reader, Writer: writer})
 	}
 
 	if _, ok := iConn.(*hysteria.InterConn); ok {

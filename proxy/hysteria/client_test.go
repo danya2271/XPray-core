@@ -52,9 +52,9 @@ func TestUDPReaderFragments(t *testing.T) {
 
 func TestUDPReaderDestinations(t *testing.T) {
 	msgs := []UDPMessage{
-		{Addr: "203.0.113.1:53", Data: []byte("first")},
-		{Addr: "203.0.113.1:53", Data: []byte("second")},
-		{Addr: "203.0.113.2:53", Data: []byte("third")},
+		{FragCount: 1, Addr: "203.0.113.1:53", Data: []byte("first")},
+		{FragCount: 1, Addr: "203.0.113.1:53", Data: []byte("second")},
+		{FragCount: 1, Addr: "203.0.113.2:53", Data: []byte("third")},
 	}
 	r := newTestReader(msgs)
 	p := make([]byte, buf.Size)

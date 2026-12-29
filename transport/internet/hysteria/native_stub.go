@@ -11,7 +11,7 @@ import (
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-func nativeDial(context.Context, net.Destination, *internet.MemoryStreamConfig) (stat.Connection, error) {
+func (d *dialer) nativeDial(context.Context, net.Destination, *internet.MemoryStreamConfig) (stat.Connection, error) {
 	return nil, errors.New("native Hysteria requires CGO and -tags xhysteria_native on Linux/Android")
 }
 

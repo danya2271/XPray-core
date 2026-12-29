@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf"
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
@@ -31,7 +30,7 @@ func TestServerDistributionAPIAndStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer instance.Close()
-	if instance.GetFeature(stats.ManagerType()) == nil {
+	if instance.Stats == nil {
 		t.Fatal("server stats manager missing")
 	}
 }

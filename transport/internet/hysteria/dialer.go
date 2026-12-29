@@ -4,7 +4,6 @@ import (
 	"context"
 	gotls "crypto/tls"
 	"fmt"
-	core "github.com/xtls/xray-core/core/runtime"
 	"net/http"
 	"net/url"
 	"os"
@@ -424,7 +423,7 @@ const (
 )
 
 type nativeFallbackKey struct {
-	instance *core.Instance
+	instance *dialer
 	settings *internet.MemoryStreamConfig
 	peer     string
 }
@@ -600,13 +599,19 @@ func (d *dialer) Close() error {
 	return nil
 }
 
+func (d *dialer) IsRunning() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return !d.closed && d.ctx.Err() == nil
+}
+
 func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connection, error) {
 	streamSettings := d.settings
 	if nativeRequested(streamSettings) {
 		peer := dest
 		peer.Network = net.Network_UDP
 		key := nativeFallbackKey{
-			instance: core.FromContext(ctx),
+			instance: d,
 			settings: streamSettings,
 			peer:     peer.String(),
 		}
@@ -614,7 +619,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 			ctx,
 			key,
 			func(nativeCtx context.Context) (stat.Connection, error) {
-				return nativeDial(nativeCtx, dest, streamSettings)
+				return d.nativeDial(nativeCtx, dest, streamSettings)
 			},
 			func(goCtx context.Context) (stat.Connection, error) {
 				return d.dialGo(goCtx, dest, streamSettings)

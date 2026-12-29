@@ -21,7 +21,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	proxy "github.com/xtls/xray-core/proxy/hysteria"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	"github.com/xtls/xray-core/transport/internet/finalmask/salamander"
 	"github.com/xtls/xray-core/transport/internet/handoff"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
@@ -85,14 +84,11 @@ func testManagedHysteria(t *testing.T, binary string, nativeA, nativeB, masked, 
 		publicAddr.IP, network = stdnet.IPv6loopback, "udp6"
 	}
 	var public stdnet.PacketConn
-	var masks []finalmask.UDPMask
+	var masks []internet.UDPMask
 	const password = "managed-handoff-test"
 	if masked {
-		masks = []finalmask.UDPMask{&salamander.Config{Password: password}}
-		public, err = finalmask.NewFinalMask(nil, masks, nil, nil, nil,
-			func(_ context.Context, a net.Addr) (net.PacketConn, error) {
-				return stdnet.ListenUDP(network, a.(*net.UDPAddr))
-			}).ListenPacket(ctx, publicAddr)
+		masks = []internet.UDPMask{&salamander.Config{Password: password}}
+		public, err = internet.NewFinalMask(nil, masks, nil).ListenUDP(ctx, publicAddr)
 	} else {
 		public, err = stdnet.ListenUDP(network, publicAddr)
 	}
@@ -223,7 +219,7 @@ func testManagedHysteria(t *testing.T, binary string, nativeA, nativeB, masked, 
 		t.Fatal("new Hysteria process never became ready")
 		return ""
 	}
-	open := func() (stat.Connection, *hopTestSocket, *internet.MemoryStreamConfig) {
+	open := func() (stat.Connection, *hopTestSocket, internet.Dialer) {
 		t.Helper()
 		socket, err := stdnet.ListenUDP(network, publicAddr)
 		if err != nil {
@@ -231,14 +227,18 @@ func testManagedHysteria(t *testing.T, binary string, nativeA, nativeB, masked, 
 		}
 		t.Cleanup(func() { socket.Close() })
 		peer := &hopTestSocket{PacketConn: socket, canonical: local, alias: alias}
-		clientMask := finalmask.NewFinalMask(nil, masks, nil, nil,
-			func(_ context.Context, _ net.Destination) (net.PacketConn, net.Addr, error) { return peer, local, nil }, nil)
+		clientMask := internet.NewFinalMask(nil, masks, nil).WithPacketDialer(func(context.Context, net.Destination) (net.PacketConn, net.Addr, error) { return peer, local, nil })
 		settings := &internet.MemoryStreamConfig{
 			ProtocolName: "hysteria", ProtocolSettings: &hysteria.Config{Auth: "test-auth"},
 			FinalMask: clientMask, SecurityType: "tls", QuicParams: &internet.QuicParams{DisableChromeParrot: true, Congestion: "reno"},
 			SecuritySettings: &tls.Config{PinnedPeerCertSha256: [][]byte{hash[:]}, ServerName: "localhost"},
 		}
-		conn, err := hysteria.Dial(ctx, net.UDPDestination(net.IPAddress(local.IP), net.Port(local.Port)), settings)
+		d, err := hysteria.NewDialer(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.(io.Closer).Close() })
+		conn, err := d.Dial(ctx, net.UDPDestination(net.IPAddress(local.IP), net.Port(local.Port)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +250,7 @@ func testManagedHysteria(t *testing.T, binary string, nativeA, nativeB, masked, 
 		if ok, msg, err := proxy.ReadTCPResponse(conn); err != nil || !ok {
 			t.Fatalf("Hysteria stream failed: %s (%v)", msg, err)
 		}
-		return conn, peer, settings
+		return conn, peer, d
 	}
 	command := func(socket handoff.ControlSocket, cmd, state string) {
 		t.Helper()
@@ -301,9 +301,9 @@ func testManagedHysteria(t *testing.T, binary string, nativeA, nativeB, masked, 
 	}
 	a := start(0, nativeA)
 	command(a, "resume", "active")
-	old, hopper, oldSettings := open()
+	old, hopper, oldDialer := open()
 	pulse(old, 0, 'a')
-	oldUDP, err := hysteria.Dial(hysteria.ContextWithDatagram(ctx, true), net.UDPDestination(net.IPAddress(local.IP), net.Port(local.Port)), oldSettings)
+	oldUDP, err := oldDialer.Dial(hysteria.ContextWithDatagram(ctx, true), net.UDPDestination(net.IPAddress(local.IP), net.Port(local.Port)))
 	if err != nil {
 		t.Fatal(err)
 	}

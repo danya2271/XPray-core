@@ -104,13 +104,13 @@ func TestPacketConnSetupRunsBeforeMasksAndOnEveryDial(t *testing.T) {
 		}
 		wraps++
 	}}
-	original := finalmask.NewFinalMask(nil, []finalmask.UDPMask{mask}, nil, nil,
+	original := internet.NewFinalMask(nil, []internet.UDPMask{mask}, nil).WithPacketDialer(
 		func(context.Context, net.Destination) (net.PacketConn, net.Addr, error) {
 			if fail {
 				return nil, nil, os.ErrPermission
 			}
 			return raw, &net.UDPAddr{IP: gonet.IPv4(127, 0, 0, 1), Port: 443}, nil
-		},
+		}).WithPacketListener(
 		func(context.Context, net.Addr) (net.PacketConn, error) {
 			if fail {
 				return nil, os.ErrPermission
@@ -128,7 +128,7 @@ func TestPacketConnSetupRunsBeforeMasksAndOnEveryDial(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := configured.ListenPacket(context.Background(), raw.LocalAddr()); err != nil {
+	if _, err := configured.ListenUDP(context.Background(), raw.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
 	if setups != 3 || wraps != 3 {
@@ -145,7 +145,7 @@ func TestPacketConnSetupRunsBeforeMasksAndOnEveryDial(t *testing.T) {
 	if _, err := configured.DialUDP(context.Background(), net.UDPDestination(net.LocalHostIP, 443)); err != os.ErrPermission {
 		t.Fatalf("dial error changed: %v", err)
 	}
-	if _, err := configured.ListenPacket(context.Background(), raw.LocalAddr()); err != os.ErrPermission {
+	if _, err := configured.ListenUDP(context.Background(), raw.LocalAddr()); err != os.ErrPermission {
 		t.Fatalf("listen error changed: %v", err)
 	}
 	if setups != 3 || wraps != 4 {
@@ -157,12 +157,12 @@ type packetSetupMask struct {
 	wrap func(net.PacketConn)
 }
 
-func (mask *packetSetupMask) WrapPacketConnClient(packet net.PacketConn, _ *net.Destination, _ *finalmask.Dialer) (net.PacketConn, error) {
+func (mask *packetSetupMask) WrapPacketConnClient(_ context.Context, packet net.PacketConn, _ *net.Destination, _ *internet.MaskDialer) (net.PacketConn, error) {
 	mask.wrap(packet)
 	return packet, nil
 }
 
-func (mask *packetSetupMask) WrapPacketConnServer(packet net.PacketConn, _ net.Addr, _ *finalmask.ListenConfig) (net.PacketConn, error) {
+func (mask *packetSetupMask) WrapPacketConnServer(_ context.Context, packet net.PacketConn) (net.PacketConn, error) {
 	mask.wrap(packet)
 	return packet, nil
 }
@@ -1116,7 +1116,7 @@ func TestSudokuBDD(t *testing.T) {
 func TestNoiseScriptOverRealSockets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "noise.lua")
 	script := `
-local noise = require("xray.finalmask.noise")
+local noise = require("xray.noise")
 
 function HandleNoise(plan, address)
     plan:Add("\22\3\1")

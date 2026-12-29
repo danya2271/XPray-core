@@ -37,7 +37,7 @@ func TestGRPCTransportDrain(t *testing.T) {
 
 	serve := func(gate *handoff.TCPListener, generation byte) *Listener {
 		config := &internet.MemoryStreamConfig{ProtocolSettings: &Config{ServiceName: "handoff"}}
-		return ServeListener(ctx, gate, config, func(conn stat.Connection) {
+		return ServeListener(ctx, gate, config, func(_ context.Context, conn stat.Connection) {
 			go func() {
 				defer conn.Close()
 				var input [1]byte
