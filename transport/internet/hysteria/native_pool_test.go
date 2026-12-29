@@ -7,6 +7,7 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xtls/xray-core/common/net"
@@ -121,4 +122,53 @@ func TestNativePoolFullWaitHonorsCancellation(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("full pool did not honor cancellation: %v", err)
 	}
+}
+
+func TestNativePoolLifecycle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pools := nativePools{entries: make(map[nativePoolKey]*nativePool)}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		key := nativePoolKey{instance: &dialer{ctx: ctx}}
+		p := pools.get(key)
+		wait := make(chan struct{})
+		time.Sleep(nativePoolIdle / 2)
+		p.mu.Lock()
+		p.changed = wait
+		p.used = time.Now()
+		p.mu.Unlock()
+		time.Sleep(nativePoolIdle / 2)
+		synctest.Wait()
+		p.mu.Lock()
+		premature := p.closed || p.changed != wait
+		p.mu.Unlock()
+		if premature {
+			t.Fatal("premature pool eviction or spurious wakeup")
+		}
+		time.Sleep(nativePoolIdle / 2)
+		synctest.Wait()
+		if !p.closed || p.timer != nil || len(pools.entries) != 0 {
+			t.Fatal("idle pool was not removed")
+		}
+		select {
+		case <-wait:
+		default:
+			t.Fatal("pool close did not wake waiters")
+		}
+
+		p = pools.get(key)
+		p.mu.Lock()
+		p.creating++
+		p.mu.Unlock()
+		time.Sleep(nativePoolIdle)
+		synctest.Wait()
+		if p.closed || p.timer != nil {
+			t.Fatal("unexpected sweep during engine creation")
+		}
+		cancel()
+		synctest.Wait()
+		if !p.closed || len(pools.entries) != 0 {
+			t.Fatal("dialer shutdown left pool alive")
+		}
+	})
 }

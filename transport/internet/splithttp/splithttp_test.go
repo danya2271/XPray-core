@@ -193,6 +193,66 @@ func Test_ListenXHAndDial_TLS(t *testing.T) {
 	}
 }
 
+func TestPacketBatchTLS(t *testing.T) {
+	listenPort := tcp.PickPort()
+
+	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
+
+	streamSettings := &internet.MemoryStreamConfig{
+		ProtocolName: "xhttp",
+		ProtocolSettings: &Config{
+			Path:               "shs",
+			ScMaxEachPostBytes: &RangeConfig{From: 96 << 10, To: 96 << 10},
+		},
+		SecurityType: "tls",
+		SecuritySettings: &tls.Config{
+			Certificate:          []*tls.Certificate{tls.ParseCertificate(ct)},
+			PinnedPeerCertSha256: [][]byte{ctHash[:]},
+			NextProtocol:         []string{"h2"},
+		},
+	}
+	payload := bytes.Repeat([]byte("packet-up over TLS"), 16<<10)
+	got := make(chan []byte, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	listen, err := ListenXH(ctx, net.LocalHostIP, listenPort, streamSettings, func(_ context.Context, conn stat.Connection) {
+		go func() {
+			defer conn.Close()
+			data := make([]byte, len(payload))
+			n, _ := io.ReadFull(conn, data)
+			got <- data[:n]
+		}()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listen.Close()
+
+	d, err := NewDialer(ctx, streamSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer common.Close(d)
+	conn, err := d.Dial(ctx, net.TCPDestination(net.DomainAddress("localhost"), listenPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	stopClose := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopClose()
+	if err := buf.NewWriter(conn).WriteMultiBuffer(buf.MergeBytes(nil, payload)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case data := <-got:
+		if !bytes.Equal(data, payload) {
+			t.Fatalf("TLS upload changed: got %d bytes, want %d", len(data), len(payload))
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func Test_ListenXHAndDial_H2C(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		return
@@ -258,7 +318,7 @@ func Test_ListenXHAndDial_QUIC(t *testing.T) {
 		},
 	}
 
-	serverClosed := false
+	serverClosed := make(chan struct{})
 	listen, err := ListenXH(context.Background(), net.LocalHostIP, listenPort, streamSettings, func(_ context.Context, conn stat.Connection) {
 		go func() {
 			defer conn.Close()
@@ -274,7 +334,7 @@ func Test_ListenXHAndDial_QUIC(t *testing.T) {
 				common.Must2(conn.Write(b.Bytes()))
 			}
 
-			serverClosed = true
+			close(serverClosed)
 		}()
 	})
 	common.Must(err)
@@ -307,8 +367,9 @@ func Test_ListenXHAndDial_QUIC(t *testing.T) {
 	}
 
 	conn.Close()
-	time.Sleep(100 * time.Millisecond)
-	if !serverClosed {
+	select {
+	case <-serverClosed:
+	case <-time.After(time.Second):
 		t.Error("server did not get closed")
 	}
 

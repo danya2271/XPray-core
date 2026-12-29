@@ -22,7 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func testSharedBridge(t *testing.T) *sharedBridge {
+func testSharedBridge(t testing.TB) *sharedBridge {
 	t.Helper()
 	efd := func() *os.File {
 		fd, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
@@ -868,5 +868,25 @@ func TestSharedPayloadPoolFallbackAndMalformedLease(t *testing.T) {
 			value.release()
 			t.Fatalf("accepted invalid lease %#x", kind)
 		}
+	}
+}
+
+// Simulate the consumer advancing the ring and granting one credit per datagram.
+func BenchmarkSharedUDPTarget(b *testing.B) {
+	bridge := testSharedBridge(b)
+	e := &Engine{done: make(chan struct{}), out: make(chan frame, 1), bridge: bridge}
+	target := xnet.UDPDestination(xnet.ParseAddress("192.0.2.1"), 443)
+	c := newConn(e, 1, target, nil)
+	payload := make([]byte, 1200)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	for b.Loop() {
+		packet := buf.FromBytes(payload)
+		packet.UDP = &target
+		if err := c.WriteMultiBuffer(buf.MultiBuffer{packet}); err != nil {
+			b.Fatal(err)
+		}
+		atomic.StoreUint32(bridge.word(128), atomic.LoadUint32(bridge.word(64)))
+		c.writeCredit <- struct{}{}
 	}
 }

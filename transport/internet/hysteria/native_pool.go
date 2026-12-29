@@ -8,6 +8,7 @@ import (
 	stdnet "net"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -39,19 +40,21 @@ type nativeSession struct {
 }
 
 type nativePool struct {
-	mu       sync.Mutex
-	key      nativePoolKey
-	sessions []*nativeSession
-	closed   bool
-	used     time.Time
-	changed  chan struct{}
-	creating int
+	mu         sync.Mutex
+	key        nativePoolKey
+	sessions   []*nativeSession
+	closed     bool
+	used       time.Time
+	changed    chan struct{}
+	creating   int
+	owner      *nativePools
+	timer      *time.Timer
+	stopCancel func() bool
 }
 
 type nativePools struct {
 	sync.Mutex
 	entries map[nativePoolKey]*nativePool
-	once    sync.Once
 }
 
 var pooledNative = nativePools{entries: make(map[nativePoolKey]*nativePool)}
@@ -79,54 +82,87 @@ func nativePoolLimit(config native.Config) (int, error) {
 }
 
 func (m *nativePools) get(key nativePoolKey) *nativePool {
-	m.once.Do(func() { go m.clean() })
 	m.Lock()
 	defer m.Unlock()
 	if pool := m.entries[key]; pool != nil {
 		return pool
 	}
-	pool := &nativePool{key: key, used: time.Now(), changed: make(chan struct{})}
+	pool := &nativePool{key: key, owner: m, used: time.Now()}
 	m.entries[key] = pool
+	pool.scheduleCleanup()
+	if key.instance != nil {
+		pool.stopCancel = context.AfterFunc(key.instance.ctx, pool.cleanup)
+	}
 	return pool
 }
 
-func (m *nativePools) clean() {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for now := range ticker.C {
-		var closeEngines []*native.Engine
-		m.Lock()
-		for key, pool := range m.entries {
-			pool.mu.Lock()
-			stopped := key.instance != nil && !key.instance.IsRunning()
-			kept := pool.sessions[:0]
-			for _, session := range pool.sessions {
-				dead := false
-				select {
-				case <-session.engine.Done():
-					dead = true
-				default:
-				}
-				if stopped || dead || session.users == 0 && now.Sub(session.idle) >= nativePoolIdle {
-					closeEngines = append(closeEngines, session.engine)
-				} else {
-					kept = append(kept, session)
-				}
-			}
-			clear(pool.sessions[len(kept):])
-			pool.sessions = kept
-			close(pool.changed)
-			pool.changed = make(chan struct{})
-			if stopped || len(kept) == 0 && pool.creating == 0 && now.Sub(pool.used) >= nativePoolIdle {
-				pool.closed = true
-				delete(m.entries, key)
-			}
-			pool.mu.Unlock()
-		}
+// Called under p.mu (or before publishing the pool). No periodic wakeups
+// while all sessions are busy, and no timer at all after the pool is gone.
+func (p *nativePool) scheduleCleanup() {
+	if p.timer == nil && !p.closed {
+		p.timer = time.AfterFunc(nativePoolIdle, p.cleanup)
+	}
+}
+
+func (p *nativePool) notifyLocked() {
+	if p.changed != nil {
+		close(p.changed)
+		p.changed = nil
+	}
+}
+
+func (p *nativePool) cleanup() {
+	m := p.owner
+	m.Lock()
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
 		m.Unlock()
-		for _, engine := range closeEngines {
-			engine.Close()
+		return
+	}
+	now := time.Now()
+	stopped := p.key.instance != nil && !p.key.instance.IsRunning()
+	var next time.Time
+	var expired []*native.Engine
+	kept := p.sessions[:0]
+	for _, session := range p.sessions {
+		deadline := session.idle.Add(nativePoolIdle)
+		if stopped || session.users == 0 && !now.Before(deadline) {
+			expired = append(expired, session.engine)
+			continue
 		}
+		if session.users == 0 && (next.IsZero() || deadline.Before(next)) {
+			next = deadline
+		}
+		kept = append(kept, session)
+	}
+	clear(p.sessions[len(kept):])
+	p.sessions = kept
+	if len(kept) == 0 && p.creating == 0 {
+		next = p.used.Add(nativePoolIdle)
+	}
+	if stopped || (!next.IsZero() && !now.Before(next)) {
+		p.closed = true
+		delete(m.entries, p.key)
+		if p.stopCancel != nil {
+			p.stopCancel()
+		}
+	}
+	if p.closed || len(expired) != 0 {
+		p.notifyLocked()
+	}
+	if p.closed || next.IsZero() {
+		if p.timer != nil {
+			p.timer.Stop()
+			p.timer = nil
+		}
+	} else {
+		p.timer.Reset(time.Until(next))
+	}
+	p.mu.Unlock()
+	m.Unlock()
+	for _, engine := range expired {
+		engine.Close()
 	}
 }
 
@@ -140,17 +176,6 @@ retry:
 		return nil, stdnet.ErrClosed
 	}
 	p.used = time.Now()
-	kept := p.sessions[:0]
-	for _, session := range p.sessions {
-		select {
-		case <-session.engine.Done():
-			go session.engine.Close()
-		default:
-			kept = append(kept, session)
-		}
-	}
-	clear(p.sessions[len(kept):])
-	p.sessions = kept
 	var selected *nativeSession
 	for _, session := range p.sessions {
 		select {
@@ -178,9 +203,9 @@ retry:
 		engine, err := create(ctx)
 		p.mu.Lock()
 		p.creating--
-		close(p.changed)
-		p.changed = make(chan struct{})
+		p.notifyLocked()
 		if err != nil {
+			p.scheduleCleanup()
 			nativeSessionSlots.Add(-1)
 			p.mu.Unlock()
 			return nil, err
@@ -194,9 +219,26 @@ retry:
 		selected = &nativeSession{engine: engine}
 		p.sessions = append(p.sessions, selected)
 		// A closed bridge must be joined even if no more dials occur.
-		go func() { <-engine.Done(); engine.Close(); nativeSessionSlots.Add(-1) }()
+		go func() {
+			<-engine.Done()
+			engine.Close()
+			nativeSessionSlots.Add(-1)
+			p.mu.Lock()
+			for i, session := range p.sessions {
+				if session.engine == engine {
+					p.sessions = slices.Delete(p.sessions, i, i+1)
+					p.scheduleCleanup()
+					p.notifyLocked()
+					break
+				}
+			}
+			p.mu.Unlock()
+		}()
 	}
 	if selected == nil {
+		if p.changed == nil {
+			p.changed = make(chan struct{})
+		}
 		changed := p.changed
 		p.mu.Unlock()
 		select {
@@ -211,10 +253,12 @@ retry:
 	release := func() {
 		p.mu.Lock()
 		selected.users--
-		selected.idle = time.Now()
-		p.used = selected.idle
-		close(p.changed)
-		p.changed = make(chan struct{})
+		if selected.users == 0 {
+			selected.idle = time.Now()
+			p.used = selected.idle
+			p.scheduleCleanup()
+		}
+		p.notifyLocked()
 		p.mu.Unlock()
 	}
 	conn, err := selected.engine.Open(ctx, target)

@@ -431,7 +431,11 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 	}
 	var closed atomic.Int32
 
-	reader, writer := io.Pipe()
+	var reader *io.PipeReader
+	var writer *io.PipeWriter
+	if mode == "stream-one" || mode == "stream-up" {
+		reader, writer = io.Pipe()
+	}
 	conn := splitConn{
 		writer: writer,
 		onClose: func() {
@@ -485,16 +489,11 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 	}
 
 	maxUploadSize := scMaxEachPostBytes.rand()
-	// WithSizeLimit(0) will still allow single bytes to pass, and a lot of
-	// code relies on this behavior. Subtract 1 so that together with
-	// uploadWriter wrapper, exact size limits can be enforced
-	// uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(maxUploadSize - 1))
-	uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(max(0, maxUploadSize-buf.Size)))
-
-	conn.writer = uploadWriter{
-		uploadPipeWriter,
-		maxUploadSize,
-	}
+	// The pipe checks its current size before enqueueing. Reserve one batch
+	// of headroom to preserve backpressure without per-buffer writes.
+	batchSize := min(maxUploadSize, 64*1024)
+	uploadPipeReader, uploadPipeWriter := pipe.New(pipe.WithSizeLimit(maxUploadSize - batchSize))
+	conn.writer = uploadWriter{uploadPipeWriter, batchSize}
 
 	go func() {
 		var seq int64
@@ -512,11 +511,11 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 			}
 
 			doSplit := atomic.Bool{}
-			for doSplit.Store(true); doSplit.Load(); {
-				var chunk buf.MultiBuffer
-				remainder, chunk = buf.SplitSize(remainder, maxUploadSize)
+			for doSplit.Store(true); len(remainder) != 0 && doSplit.Load(); {
+				chunk := takeUploadChunk(&remainder, maxUploadSize)
 				if chunk.IsEmpty() {
-					break
+					buf.ReleaseMulti(chunk)
+					continue
 				}
 
 				wroteRequest := done.New()
@@ -569,41 +568,57 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 					<-wroteRequest.Wait()
 				}
 			}
+			buf.ReleaseMulti(remainder)
 		}
 	}()
 
 	return stat.Connection(&conn), nil
 }
 
-// A wrapper around pipe that ensures the size limit is exactly honored.
-//
-// The MultiBuffer pipe accepts any single WriteMultiBuffer call even if that
-// single MultiBuffer exceeds the size limit, and then starts blocking on the
-// next WriteMultiBuffer call. This means that ReadMultiBuffer can return more
-// bytes than the size limit. We work around this by splitting a potentially
-// too large write up into multiple.
+// Limit how much one write may enqueue before pipe backpressure applies.
 type uploadWriter struct {
 	*pipe.Writer
 	maxLen int32
 }
 
-func (w uploadWriter) Write(b []byte) (int, error) {
-	/*
-		capacity := int(w.maxLen - w.Len())
-		if capacity > 0 && capacity < len(b) {
-			b = b[:capacity]
+// Keep whole buffers and split the slice without allocating a new pointer
+// array. Cap the chunk so a pipe append cannot overwrite the next chunk.
+func takeUploadChunk(remaining *buf.MultiBuffer, limit int32) buf.MultiBuffer {
+	mb := *remaining
+	for i, b := range mb {
+		if b.Len() > limit {
+			if i == 0 {
+				// A single buffer can exceed even the configured POST limit.
+				chunk := buf.MergeBytes(nil, b.BytesTo(limit))
+				b.Advance(limit)
+				return chunk
+			}
+			*remaining = mb[i:]
+			return mb[:i:i]
 		}
-	*/
+		limit -= b.Len()
+	}
+	*remaining = nil
+	return mb
+}
 
-	buffer := buf.MultiBufferContainer{}
-	common.Must2(buffer.Write(b))
+func (w uploadWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	for len(mb) > 0 {
+		chunk := takeUploadChunk(&mb, w.maxLen)
+		if chunk.IsEmpty() {
+			buf.ReleaseMulti(chunk)
+			continue
+		}
+		if err := w.Writer.WriteMultiBuffer(chunk); err != nil {
+			buf.ReleaseMulti(mb)
+			return err
+		}
+	}
+	return nil
+}
 
-	mb := buffer.MultiBuffer
-	buffer.MultiBuffer = nil
-
-	err := w.WriteMultiBuffer(mb)
-	if err != nil {
-		buf.ReleaseMulti(mb)
+func (w uploadWriter) Write(b []byte) (int, error) {
+	if err := w.WriteMultiBuffer(buf.MergeBytes(nil, b)); err != nil {
 		return 0, err
 	}
 	return len(b), nil

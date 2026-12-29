@@ -159,12 +159,12 @@ func (c *DefaultDialerClient) OpenStream(ctx context.Context, url string, sessio
 
 func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessionId string, seqStr string, payload buf.MultiBuffer) error {
 	diagID := nextNetworkDiagSample()
-	startedAt := time.Now()
-	payloadBytes := payload.Len()
 	diagStatusCode := 0
 	diagRequestError := false
 	diagError := ""
 	if diagID != 0 {
+		startedAt := time.Now()
+		payloadBytes := payload.Len()
 		defer func() {
 			fmt.Printf(
 				"[XRAY_NET_DIAG][XHTTP] id=%d event=upload version=%s bytes=%d status_code=%d request_error=%t error=%q duration_ms=%d\n",
@@ -203,7 +203,15 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 
 	if dialH1 == nil {
 		defer cancelReq()
-		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
+		if c.preparePacketRequest(req, sessionId, seqStr, payload) {
+			// The transport can close Body after Do returns, or ask for
+			// a replay after closing the first reader. Keep one reference
+			// for Do and one for each outstanding reader.
+			packet := &packetPayload{buffers: payload, refs: 1}
+			defer packet.release()
+			req.GetBody = packet.open
+			req.Body, _ = packet.open()
+		}
 		resp, err := c.client.Do(req)
 		if err != nil {
 			diagRequestError = true
@@ -223,7 +231,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 		}
 	} else {
 		// HTTP/1.1 upload connections are pooled across PostPacket calls, so do not cancel reqCtx on return.
-		replayBody := c.prepareHTTP1PacketRequest(req, sessionId, seqStr, payload)
+		replayBody := c.preparePacketRequest(req, sessionId, seqStr, payload)
 		if replayBody {
 			defer buf.ReleaseMulti(payload)
 		}
@@ -288,7 +296,7 @@ func (c *DefaultDialerClient) PostPacket(ctx context.Context, url string, sessio
 	return nil
 }
 
-func (c *DefaultDialerClient) prepareHTTP1PacketRequest(req *http.Request, sessionId string, seqStr string, payload buf.MultiBuffer) bool {
+func (c *DefaultDialerClient) preparePacketRequest(req *http.Request, sessionId string, seqStr string, payload buf.MultiBuffer) bool {
 	dataPlacement := c.transportConfig.GetNormalizedUplinkDataPlacement()
 	if dataPlacement != PlacementBody && dataPlacement != PlacementAuto {
 		c.transportConfig.FillPacketRequest(req, sessionId, seqStr, payload)
@@ -301,37 +309,69 @@ func (c *DefaultDialerClient) prepareHTTP1PacketRequest(req *http.Request, sessi
 	return true
 }
 
+type packetPayload struct {
+	mu      sync.Mutex
+	buffers buf.MultiBuffer
+	refs    int
+}
+
+func (p *packetPayload) open() (io.ReadCloser, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refs == 0 {
+		return nil, io.ErrClosedPipe
+	}
+	p.refs++
+	return &replayMultiBufferBody{payload: p.buffers, owner: p}, nil
+}
+
+func (p *packetPayload) release() {
+	p.mu.Lock()
+	p.refs--
+	last := p.refs == 0
+	p.mu.Unlock()
+	if last {
+		buf.ReleaseMulti(p.buffers)
+	}
+}
+
 type replayMultiBufferBody struct {
+	mu      sync.Mutex // Close may race Read on a cancelled request.
 	payload buf.MultiBuffer
-	index   int
+	owner   *packetPayload // nil for synchronous HTTP/1 writes
 	offset  int32
 }
 
 func (b *replayMultiBufferBody) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	for b.index < len(b.payload) {
-		buffer := b.payload[b.index]
-		if buffer == nil {
-			b.index++
-			b.offset = 0
-			continue
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for len(b.payload) != 0 && n < len(p) {
+		data := b.payload[0].BytesFrom(b.offset)
+		copied := copy(p[n:], data)
+		n += copied
+		if copied < len(data) {
+			b.offset += int32(copied)
+			break
 		}
-		data := buffer.BytesFrom(b.offset)
-		if len(data) == 0 {
-			b.index++
-			b.offset = 0
-			continue
-		}
-		n := copy(p, data)
-		b.offset += int32(n)
-		return n, nil
+		b.payload = b.payload[1:]
+		b.offset = 0
 	}
-	return 0, io.EOF
+	if n == 0 && len(p) != 0 {
+		return 0, io.EOF
+	}
+	return n, nil
 }
 
 func (b *replayMultiBufferBody) Close() error {
+	b.mu.Lock()
+	owner := b.owner
+	b.owner = nil
+	b.payload = nil
+	b.mu.Unlock()
+	if owner != nil {
+		owner.release()
+	}
 	return nil
 }
 
