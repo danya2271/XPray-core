@@ -1486,7 +1486,7 @@ func (c *Conn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			return errors.New("native UDP size outside 1..4096")
 		}
 		address := c.targetAddress
-		if b.UDP != nil {
+		if b.UDP != nil && *b.UDP != c.target {
 			address = b.UDP.NetAddr()
 		}
 		if len(address) == 0 || len(address) > 2048 {

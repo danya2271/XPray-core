@@ -412,3 +412,29 @@ func TestNativeStringMasquerade(t *testing.T) {
 		}
 	}
 }
+
+// Per-flow validation on a pool hit; no new native engine is started.
+func BenchmarkNativeFlowConfig(b *testing.B) {
+	settings := &internet.MemoryStreamConfig{SecuritySettings: &tls.Config{ServerName: "example.com"}, QuicParams: &internet.QuicParams{DisableChromeParrot: true, Congestion: "bbr"}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := nativeConfig(settings); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestNativeBufferLimits(t *testing.T) {
+	for _, tc := range []struct {
+		memory           uint64
+		receive, process uint32
+	}{
+		{64 << 20, 2 << 20, 8 << 20}, {1 << 30, 2 << 20, 64 << 20}, {3 << 30, 6 << 20, 128 << 20}, {8 << 30, 8 << 20, 128 << 20},
+	} {
+		var c native.Config
+		setNativeBufferLimits(&c, tc.memory)
+		if c.SendBufferBytes != 8<<20 || c.ReceiveBufferBytes != tc.receive || c.ProcessSendBufferBytes != tc.process || c.ProcessReceiveBufferBytes != tc.process {
+			t.Fatalf("wrong buffer limits for %d MiB", tc.memory>>20)
+		}
+	}
+}

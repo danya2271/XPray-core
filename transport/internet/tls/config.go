@@ -97,10 +97,11 @@ func (c *Config) BuildCertificates() []*tls.Certificate {
 }
 
 func setupOcspTicker(entry *Certificate, callback func(isReloaded, isOcspstapling bool)) {
+	// Inline certificates without OCSP have no external state to refresh.
+	if entry.OneTimeLoading || (entry.OcspStapling == 0 && (entry.CertificatePath == "" || entry.KeyPath == "")) {
+		return
+	}
 	go func() {
-		if entry.OneTimeLoading {
-			return
-		}
 		var isOcspstapling bool
 		hotReloadCertInterval := uint64(3600)
 		if entry.OcspStapling != 0 {

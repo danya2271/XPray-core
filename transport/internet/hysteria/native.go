@@ -84,11 +84,6 @@ func nativeConfig(settings *internet.MemoryStreamConfig) (native.Config, error) 
 	c.KeepAlivePeriod = uint64(q.KeepAlivePeriod)
 	c.LossCompensation = !q.BrutalDisableLossCompensation
 	c.Diagnostic = os.Getenv("XRAY_NET_DIAG") == "1"
-	memoryBytes, _ := nativeServerMemory()
-	c.SendBufferBytes = 8 << 20
-	c.ReceiveBufferBytes = uint32(min(uint64(8<<20), max(uint64(2<<20), memoryBytes/512)))
-	c.ProcessSendBufferBytes = uint32(min(uint64(128<<20), max(uint64(8<<20), memoryBytes/16)))
-	c.ProcessReceiveBufferBytes = c.ProcessSendBufferBytes
 	for _, entry := range t.Certificate {
 		certificate, key := entry.Certificate, entry.Key
 		if (entry.CertificatePath != "" || entry.KeyPath != "") && !entry.OneTimeLoading && entry.Usage != tls.Certificate_ENCIPHERMENT {
@@ -260,6 +255,15 @@ func tuneNativeServerLimits(memoryBytes uint64) (uint32, uint32) {
 	connections = max(minConnections, connections)
 	flows = max(minFlows, flows)
 	return uint32(connections), uint32(flows)
+}
+
+// Probe /proc and cgroups only when starting an engine, not for each
+// stream multiplexed onto an existing QUIC session.
+func setNativeBufferLimits(c *native.Config, memoryBytes uint64) {
+	c.SendBufferBytes = 8 << 20
+	c.ReceiveBufferBytes = uint32(min(uint64(8<<20), max(uint64(2<<20), memoryBytes/512)))
+	c.ProcessSendBufferBytes = uint32(min(uint64(128<<20), max(uint64(8<<20), memoryBytes/16)))
+	c.ProcessReceiveBufferBytes = c.ProcessSendBufferBytes
 }
 
 func nativeMemoryLimit(path string, unlimitedAbove uint64) uint64 {
@@ -490,6 +494,8 @@ func (d *dialer) nativeDial(ctx context.Context, dest net.Destination, settings 
 			return nil, fmt.Errorf("native Hysteria cannot use a chained/custom outbound")
 		}
 		current := config
+		memoryBytes, _ := nativeServerMemory()
+		setNativeBufferLimits(&current, memoryBytes)
 		current.Peer = raw.RemoteAddr().String()
 		if current.PacketBridge {
 			current.Peer = dest.NetAddr()
@@ -620,12 +626,12 @@ func nativeListen(ctx context.Context, address net.Address, port net.Port, setti
 	}
 	config.Server = true
 	memoryBytes, memorySource := nativeServerMemory()
+	setNativeBufferLimits(&config, memoryBytes)
 	cpus := runtime.GOMAXPROCS(0)
 	autoConnections, autoFlows := tuneNativeServerLimits(memoryBytes)
 	config.ServerWorkers = uint8(min(4, max(1, cpus)))
 	config.SendBufferBytes = uint32(min(uint64(64<<20), max(uint64(8<<20), memoryBytes/32)))
 	config.ReceiveBufferBytes = config.SendBufferBytes
-	config.ProcessReceiveBufferBytes = config.ProcessSendBufferBytes
 	config.MaxConnections, err = nativeServerLimit("XRAY_HYSTERIA_SERVER_CONNECTIONS", autoConnections, 4096)
 	if err != nil {
 		return nil, err

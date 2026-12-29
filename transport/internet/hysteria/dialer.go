@@ -412,7 +412,6 @@ func NewDialer(ctx context.Context, streamSettings *internet.MemoryStreamConfig)
 		settings: streamSettings,
 		clients:  make(map[net.Destination]*client),
 	}
-	go d.cleanLoop()
 	return d, nil
 }
 
@@ -669,6 +668,10 @@ func (d *dialer) dialGo(ctx context.Context, dest net.Destination, streamSetting
 				tlsConfig:  tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
 				finalMask:  streamSettings.FinalMask,
 				quicParams: streamSettings.QuicParams,
+			}
+			// A native-only dialer has no Go clients to sweep.
+			if len(d.clients) == 0 {
+				go d.cleanLoop()
 			}
 			d.clients[dest] = c
 		}
