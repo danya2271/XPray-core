@@ -205,7 +205,12 @@ func TestXrayClientAgainstNative(t *testing.T) {
 			for i := range payload {
 				payload[i] = byte(i % 251)
 			}
-			tcp, err := hytransport.Dial(ctx, dest, settings)
+			d, err := hytransport.NewDialer(ctx, settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { d.(io.Closer).Close() })
+			tcp, err := d.Dial(ctx, dest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +232,7 @@ func TestXrayClientAgainstNative(t *testing.T) {
 			if _, err := io.ReadFull(tcp, got); err != nil || !bytes.Equal(got, payload) {
 				t.Fatalf("TCP echo mismatch: %v", err)
 			}
-			udp, err := hytransport.Dial(hytransport.ContextWithDatagram(ctx, true), dest, settings)
+			udp, err := d.Dial(hytransport.ContextWithDatagram(ctx, true), dest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +344,8 @@ func xrayServerWithConfig(t testing.TB, masked bool, modify func(*core.Config)) 
 			}}}),
 		}},
 		Outbound: []*core.OutboundHandlerConfig{{ProxySettings: serial.ToTypedMessage(&freedom.Config{
-			FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+			// The echo fixtures listen on loopback, which Freedom blocks by default.
+			Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 		})}},
 	}
 	if modify != nil {

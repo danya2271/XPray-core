@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	_ "github.com/xtls/xray-core/core" // Install built-in transports for the standalone broker.
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/handoff"
