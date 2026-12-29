@@ -31,6 +31,7 @@ type SocksServerConfig struct {
 	AuthMethod string          `json:"auth"`
 	Users      []*SocksAccount `json:"users"`
 	Accounts   []*SocksAccount `json:"accounts"`
+	XUDP       bool            `json:"xudp"`
 	UDP        bool            `json:"udp"`
 	Host       *Address        `json:"ip"`
 	UserLevel  uint32          `json:"userLevel"`
@@ -54,10 +55,17 @@ func (v *SocksServerConfig) Build() (proto.Message, error) {
 	if len(v.Users) > 0 {
 		config.Accounts = make(map[string]string, len(v.Users))
 		for _, account := range v.Users {
+			if account == nil || (v.XUDP && (account.Username == "" || account.Password == "")) {
+				return nil, errors.New("invalid SOCKS account")
+			}
 			config.Accounts[account.Username] = account.Password
 		}
 	}
 
+	if v.XUDP && (config.AuthType != socks.AuthType_PASSWORD || len(config.Accounts) == 0) {
+		return nil, errors.New("SOCKS XUDP requires password authentication")
+	}
+	config.Xudp = v.XUDP
 	config.UdpEnabled = v.UDP
 	if v.Host != nil && v.Host.Family().IsIP() {
 		config.Address = v.Host.Build()
@@ -75,14 +83,22 @@ type SocksClientConfig struct {
 	Username string  `json:"user"`
 	Password string  `json:"pass"`
 
-	LegacyServers json.RawMessage `json:"servers"` // removed legacy nested format
+	Multiplex     *MultiplexConfig `json:"multiplex"`
+	LegacyServers json.RawMessage  `json:"servers"` // removed legacy nested format
 }
 
 func (v *SocksClientConfig) Build() (proto.Message, error) {
 	if v.LegacyServers != nil {
 		return nil, errors.PrintRemovedFeatureError(`SOCKS outbound "settings.servers"`, `flat "settings" ("address", "port", ... directly in "settings")`)
 	}
-	config := new(socks.ClientConfig)
+	mux, err := v.Multiplex.Build()
+	if err != nil {
+		return nil, err
+	}
+	if mux != nil && mux.MaxInnerConns != 0 {
+		return nil, errors.New("SOCKS multiplex supports XUDP only")
+	}
+	config := &socks.ClientConfig{Multiplex: mux}
 
 	server := &protocol.ServerEndpoint{
 		Address: v.Address.Build(),

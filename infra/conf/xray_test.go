@@ -268,7 +268,7 @@ func TestOutboundMultiplexConfig(t *testing.T) {
 		want   *vless.Multiplex
 	}{
 		{name: "absent"},
-		{name: "legacy enabled", legacy: `{"enabled":true,"concurrency":16}`},
+		{name: "legacy enabled", legacy: `{"enabled":true,"concurrency":16}`, want: &vless.Multiplex{MaxInnerConns: 16, MaxReuseTimes: 1024, XudpMaxReuseTimes: 1024, XudpProxyUDP443: "reject"}},
 		{name: "legacy disabled", legacy: `{"enabled":false}`},
 		{name: "legacy null", legacy: `null`},
 		{name: "legacy empty", legacy: `{}`},

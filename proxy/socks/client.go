@@ -15,12 +15,14 @@ import (
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/proxy/vless/multiplex"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Client is a Socks5 client.
 type Client struct {
 	parent        *proxyman.Handler
+	xudp          *multiplex.Client
 	server        *protocol.ServerSpec
 	policyManager *policy.Instance
 }
@@ -42,21 +44,30 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		policyManager: instance.Policy,
 	}
 
+	if config.Multiplex != nil {
+		c.xudp = multiplex.NewClient(ctx, config.Multiplex, "", c.openXUDP)
+	}
 	return c, nil
 }
 
-// Process implements proxy.Outbound.Process.
-func (c *Client) Process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
-		return errors.New("target not specified.")
-	}
-	ob.Name = "socks"
-	ob.CanSpliceCopy = 2
-	// Destination of the inner request.
-	destination := ob.Target
+// Keep the previous Xray MUX destination on the wire. The tunnel only
+// forwards authenticated TCP CONNECT streams, never a UDP ASSOCIATE socket.
+var xudpTarget = net.TCPDestination(net.DomainAddress("v1.mux.cool"), 9527)
 
+func (c *Client) openXUDP(ctx context.Context) (context.Context, *buf.Link, error) {
+	ob := &session.Outbound{Target: xudpTarget, Name: "socks", CanSpliceCopy: 3}
+	c.parent.SetOutboundGateway(ctx, ob)
+	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{ob})
+	conn, _, err := c.connect(ctx, xudpTarget)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The pool owns this context until its last worker shuts down.
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return ctx, &buf.Link{Reader: buf.NewReader(conn), Writer: buf.NewWriter(conn)}, nil
+}
+
+func (c *Client) connect(ctx context.Context, destination net.Destination) (stat.Connection, *protocol.RequestHeader, error) {
 	// Outbound server.
 	server := c.server
 	dest := server.Destination
@@ -72,14 +83,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 
 		return nil
 	}); err != nil {
-		return errors.New("failed to find an available destination").Base(err)
+		return nil, nil, errors.New("failed to find an available destination").Base(err)
 	}
-
-	defer func() {
-		if err := conn.Close(); err != nil {
-			errors.LogInfoInner(ctx, err, "failed to closed connection")
-		}
-	}()
 
 	p := c.policyManager.ForLevel(0)
 
@@ -107,7 +112,8 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 	udpRequest, err := ClientHandshake(request, conn, conn)
 	stop()
 	if err != nil {
-		return errors.New("failed to establish connection to server").Base(err)
+		_ = conn.Close()
+		return nil, nil, errors.New("failed to establish connection to server").Base(err)
 	}
 	if udpRequest != nil {
 		if udpRequest.Address == net.AnyIP || udpRequest.Address == net.AnyIPv6 {
@@ -119,12 +125,39 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		errors.LogInfoInner(ctx, err, "failed to clear deadline after handshake")
 	}
 
+	return conn, udpRequest, nil
+}
+
+// Process implements proxy.Outbound.Process.
+func (c *Client) Process(ctx context.Context, link *buf.Link) error {
+	outbounds := session.OutboundsFromContext(ctx)
+	ob := outbounds[len(outbounds)-1]
+	if !ob.Target.IsValid() {
+		return errors.New("target not specified.")
+	}
+	ob.Name = "socks"
+	ob.CanSpliceCopy = 2
+	// Destination of the inner request.
+	destination := ob.Target
+
+	if handled, err := c.xudp.Dispatch(ctx, link); handled {
+		return err
+	}
+	conn, udpRequest, err := c.connect(ctx, destination)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	p := c.policyManager.ForLevel(0)
+	if user := c.server.User; user != nil {
+		p = c.policyManager.ForLevel(user.Level)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	timer := signal.CancelAfterInactivity(ctx, cancel, p.Timeouts.ConnectionIdle)
 
 	var requestFunc func() error
 	var responseFunc func() error
-	if request.Command == protocol.RequestCommandTCP {
+	if destination.Network == net.Network_TCP {
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
 			return buf.Copy(link.Reader, buf.NewWriter(conn), buf.UpdateActivity(timer))
@@ -134,7 +167,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 			defer timer.SetTimeout(p.Timeouts.UplinkOnly)
 			return buf.Copy(buf.NewReader(conn), link.Writer, buf.UpdateActivity(timer))
 		}
-	} else if request.Command == protocol.RequestCommandUDP {
+	} else if destination.Network == net.Network_UDP {
 		udpDest := udpRequest.Destination()
 		udpDest.Network = net.Network_UDP
 		udpConn, err := c.parent.StreamSettings.FinalMask.DialUDP(ctx, udpDest)
@@ -145,7 +178,7 @@ func (c *Client) Process(ctx context.Context, link *buf.Link) error {
 		defer udpConn.Close()
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
-			writer := &UDPWriter{Writer: udpConn, Request: request}
+			writer := &UDPWriter{Writer: udpConn, Request: &protocol.RequestHeader{Address: destination.Address, Port: destination.Port}}
 			return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
 		}
 		responseFunc = func() error {
