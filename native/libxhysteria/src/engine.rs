@@ -2,7 +2,7 @@
 
 use crate::{
     congestion,
-    h3_transport::{self, Dispatch, Replay, Result},
+    h3_transport::{self, Dispatch, Replay, Result, append_header_chunk},
     hopping::{self, HoppingSocket},
     mask_socket::{self, MaskSocket},
     masquerade,
@@ -24,7 +24,7 @@ use std::{
     os::fd::{FromRawFd, IntoRawFd, OwnedFd},
     os::unix::net::{UnixDatagram, UnixStream},
     sync::{
-        Arc, OnceLock,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
@@ -349,16 +349,9 @@ async fn write_frame<W: AsyncWriteExt + Unpin>(writer: &mut W, frame: Frame) -> 
     Ok(())
 }
 
-fn address_data(address: &[u8], payload: &[u8]) -> Result<Bytes> {
-    if address.is_empty() || address.len() > protocol::MAX_ADDRESS {
-        return Err("invalid bridge address".into());
-    }
-    let mut data = Vec::with_capacity(2 + address.len() + payload.len());
-    data.extend_from_slice(&(address.len() as u16).to_be_bytes());
-    data.extend_from_slice(address);
-    data.extend_from_slice(payload);
-    Ok(Bytes::from(data))
-}
+static TCP_SUCCESS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    protocol::encode_tcp_response(true, b"", b"native-xray").expect("valid fixed TCP response")
+});
 
 fn parse_address(data: &[u8]) -> Result<(&[u8], &[u8])> {
     if data.len() < 2 {
@@ -665,7 +658,7 @@ impl Bus {
         &self,
         commands: &mut mpsc::Receiver<Frame>,
         chunks: &mut [Bytes; 8],
-    ) -> (usize, Option<Frame>) {
+    ) -> (usize, usize, Option<Frame>) {
         let mut count = 1;
         let mut bytes = chunks[0].len();
         while count < chunks.len() && bytes < 128 * 1024 {
@@ -673,7 +666,7 @@ impl Bus {
                 break;
             };
             if command.kind != DATA || bytes + command.data.len() > 128 * 1024 {
-                return (count, Some(command));
+                return (count, bytes, Some(command));
             }
             match self.try_buffered_chunk(command.data) {
                 Ok(chunk) => {
@@ -684,6 +677,7 @@ impl Bus {
                 Err(data) => {
                     return (
                         count,
+                        bytes,
                         Some(Frame {
                             kind: DATA,
                             id: command.id,
@@ -693,7 +687,7 @@ impl Bus {
                 }
             }
         }
-        (count, None)
+        (count, bytes, None)
     }
     async fn authenticate(&self, owner: u64, auth: &[u8]) -> Result<bool> {
         if auth.len() > MAX_FRAME - 8 {
@@ -716,6 +710,33 @@ impl Bus {
             .send(frame)
             .await
             .map_err(|_| "Go bridge closed".into())
+    }
+    async fn incoming(
+        &self,
+        kind: u8,
+        id: u64,
+        user: u32,
+        owner: u64,
+        peer: &[u8],
+        target: &[u8],
+    ) -> Result<()> {
+        if peer.is_empty() || peer.len() > protocol::MAX_ADDRESS {
+            return Err("invalid bridge address".into());
+        }
+        let mut prefix = [0; 14];
+        prefix[..4].copy_from_slice(&user.to_be_bytes());
+        prefix[4..12].copy_from_slice(&owner.to_be_bytes());
+        prefix[12..].copy_from_slice(&(peer.len() as u16).to_be_bytes());
+        if let Some(shared) = &self.shared {
+            return shared
+                .send_vectored(kind, id, &[&prefix, peer, target])
+                .await;
+        }
+        let mut data = Vec::with_capacity(prefix.len() + peer.len() + target.len());
+        data.extend_from_slice(&prefix);
+        data.extend_from_slice(peer);
+        data.extend_from_slice(target);
+        self.send(Frame::new(kind, id, data)).await
     }
     async fn payload_bytes(&self, id: u64, credit: &Semaphore, data: &[u8]) -> Result<()> {
         self.payload_parts(id, credit, &[data]).await
@@ -1503,9 +1524,9 @@ async fn relay_tcp_upload(
         match command.kind {
             DATA => {
                 chunks[0] = bus.buffered_chunk(command.data).await?;
-                let (count, next) = bus.fill_tcp_batch(commands, &mut chunks);
+                let (count, bytes, next) = bus.fill_tcp_batch(commands, &mut chunks);
                 pending = next;
-                budget += chunks[..count].iter().map(Bytes::len).sum::<usize>();
+                budget += bytes;
                 tx.write_all_chunks(&mut chunks[..count]).await?;
                 bus.writable_count(id, &mut credit, count).await?;
                 if budget >= 64 * 1024 {
@@ -1552,19 +1573,17 @@ async fn relay_client_tcp(
 ) -> Result<()> {
     let target = std::str::from_utf8(&frame.data)?;
     let (mut tx, mut rx) = connection.open_bi().await?;
-    tx.write_all(&protocol::encode_tcp_request(
-        target.as_bytes(),
-        b"native-xray",
-    )?)
-    .await?;
+    let request = protocol::encode_tcp_request(target.as_bytes(), b"native-xray")?;
     let id = frame.id;
-    let mut response = Vec::new();
+    drop(frame);
+    tx.write_chunk(Bytes::from(request)).await?;
+    let mut response = Bytes::new();
     loop {
         let chunk = rx
             .read_chunk(65536, true)
             .await?
             .ok_or("truncated TCP response")?;
-        response.extend_from_slice(&chunk.bytes);
+        response = append_header_chunk(response, chunk.bytes);
         match protocol::parse_tcp_response(&response) {
             Ok(header) => {
                 if !header.accepted {
@@ -1652,18 +1671,18 @@ async fn relay_server_tcp(
     owner: u64,
     receive_window: Arc<ReceiveWindow>,
 ) -> Result<()> {
-    let mut header = Vec::new();
-    let (target, consumed) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (header, target, consumed) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut header = Bytes::new();
         loop {
             let chunk = poll_fn(|cx| stream.poll_data(cx))
                 .await?
                 .ok_or("truncated TCP request")?;
-            header.extend_from_slice(&chunk);
+            header = append_header_chunk(header, chunk);
             match protocol::parse_tcp_request(&header) {
                 Ok((target, consumed)) => {
+                    let target = header.slice_ref(target);
                     break Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
-                        target.to_vec(),
-                        consumed,
+                        header, target, consumed,
                     ));
                 }
                 Err(protocol::Error::Incomplete) if header.len() < 8192 => (),
@@ -1683,20 +1702,15 @@ async fn relay_server_tcp(
     };
     let _active_stream = receive_window.open_stream();
     let result: Result<()> = async {
-        let mut metadata = user.to_be_bytes().to_vec();
-        metadata.extend_from_slice(&owner.to_be_bytes());
-        metadata.extend_from_slice(&address_data(peer.as_bytes(), &target)?);
-        bus.send(Frame::new(INCOMING_TCP, id, metadata)).await?;
-        h3_transport::write_raw(
-            &mut stream,
-            Bytes::from(protocol::encode_tcp_response(true, b"", b"native-xray")?),
-        )
-        .await?;
+        bus.incoming(INCOMING_TCP, id, user, owner, peer.as_bytes(), &target)
+            .await?;
+        drop(target);
+        let (mut tx, mut rx) = stream.split()?;
+        tx.write_chunk(Bytes::from_static(&TCP_SUCCESS)).await?;
         for chunk in header[consumed..].chunks(SERVER_CHUNK) {
             bus.payload_bytes(id, &receive_credit, chunk).await?;
         }
         drop(header);
-        let (mut tx, mut rx) = stream.split()?;
         let stopped = tx.stopped();
         let up = relay_tcp_upload(&mut tx, &mut commands, &bus, id);
         let down = async {
@@ -1970,7 +1984,7 @@ async fn server_udp(
     connection: quinn::Connection,
     user: Arc<AtomicU32>,
     bus: Arc<Bus>,
-    peer: String,
+    peer: Arc<str>,
     owner: u64,
     idle: Duration,
     first: Bytes,
@@ -2017,10 +2031,7 @@ async fn server_udp(
                     if at_capacity { continue; }
                     let id = bus.next.fetch_add(1, Ordering::Relaxed);
                     let Ok((mut commands, receive_credit)) = bus.register(id, owner).await else { continue };
-                    let mut metadata = who.to_be_bytes().to_vec();
-                    metadata.extend_from_slice(&owner.to_be_bytes());
-                    metadata.extend_from_slice(&address_data(peer.as_bytes(), address)?);
-                    bus.send(Frame::new(INCOMING_UDP, id, metadata)).await?;
+                    bus.incoming(INCOMING_UDP, id, who, owner, peer.as_bytes(), address).await?;
                     let connection = connection.clone();
                     let bus = bus.clone();
                     let session = session_id;
@@ -2100,7 +2111,7 @@ async fn serve(
     if config.diagnostic {
         tasks.spawn(connection_diagnostics(connection.clone(), "server"));
     }
-    let peer = connection.remote_address().to_string();
+    let peer: Arc<str> = connection.remote_address().to_string().into();
     let mut udp_started = false;
     let mut classifiers = JoinSet::new();
     let auth_deadline = tokio::time::sleep(Duration::from_secs(10));
@@ -3077,6 +3088,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tcp_headers_reuse_complete_chunks_and_keep_data_after_fragmentation() {
+        let address = b"example.org:443";
+        let request = protocol::encode_tcp_request(address, b"native-xray").unwrap();
+        for (is_request, header) in [(true, request.as_slice()), (false, TCP_SUCCESS.as_slice())] {
+            let wire = Bytes::from([header, b"first payload"].concat());
+            for split in 0..=header.len() {
+                let mut data = append_header_chunk(Bytes::new(), wire.slice(..split));
+                data = append_header_chunk(data, wire.slice(split..));
+                if split == 0 {
+                    assert_eq!(data.as_ptr(), wire.as_ptr());
+                }
+                let consumed = if is_request {
+                    let (target, consumed) = protocol::parse_tcp_request(&data).unwrap();
+                    assert_eq!(target, address);
+                    consumed
+                } else {
+                    let response = protocol::parse_tcp_response(&data).unwrap();
+                    assert!(response.accepted);
+                    response.consumed
+                };
+                assert_eq!(&data[consumed..], b"first payload");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn incoming_metadata_preserves_wire_format_on_both_bridges() {
+        for shared in [false, true] {
+            let mut bus = capacity_bus();
+            let (events, mut received) = mpsc::channel(1);
+            bus.events = events;
+            if shared {
+                bus.shared = Some(shared::Bridge::new().unwrap());
+            }
+            for kind in [INCOMING_TCP, INCOMING_UDP] {
+                bus.incoming(
+                    kind,
+                    17,
+                    0x01020304,
+                    0x05060708090a0b0c,
+                    b"[::1]:80",
+                    b"host:443",
+                )
+                .await
+                .unwrap();
+                let (actual, id, data) = if let Some(bridge) = &bus.shared {
+                    bridge.pop(false).unwrap().unwrap()
+                } else {
+                    let frame = received.try_recv().unwrap();
+                    (frame.kind, frame.id, frame.data.into_bytes())
+                };
+                assert_eq!((actual, id), (kind, 17));
+                assert_eq!(&data[..12], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+                assert_eq!(&data[12..], b"\x00\x08[::1]:80host:443");
+            }
+            assert!(
+                bus.incoming(INCOMING_TCP, 17, 1, 2, b"", b"target")
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn data_commands_bypass_a_full_control_queue_without_reordering_fin() {
         let bus = capacity_bus();
@@ -3715,8 +3790,8 @@ mod tests {
                 .buffered_chunk(Bytes::from_static(b"held"))
                 .await
                 .unwrap();
-            let (count, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
-            assert_eq!(count, 1);
+            let (count, bytes, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
+            assert_eq!((count, bytes), (1, 4));
             let pending = pending.unwrap();
             assert_eq!(pending.kind, DATA);
             assert_eq!(pending.data.as_ref(), b"next");
@@ -3756,8 +3831,8 @@ mod tests {
             sender.send(Frame::new(DATA, 1, "later")).await.unwrap();
             let mut chunks = std::array::from_fn(|_| Bytes::new());
             chunks[0] = Bytes::from_static(b"first");
-            let (count, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
-            assert_eq!(count, 2);
+            let (count, bytes, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
+            assert_eq!((count, bytes), (2, 11));
             assert_eq!(chunks[0].as_ref(), b"first");
             assert_eq!(chunks[1].as_ref(), b"second");
             assert_eq!(pending.unwrap().kind, kind);
@@ -3765,8 +3840,8 @@ mod tests {
         }
         let mut chunks = std::array::from_fn(|_| Bytes::new());
         chunks[0] = Bytes::from_static(b"single");
-        let (count, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
-        assert_eq!(count, 1);
+        let (count, bytes, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
+        assert_eq!((count, bytes), (1, 6));
         assert!(pending.is_none());
     }
 
@@ -3785,8 +3860,8 @@ mod tests {
             }
             let mut chunks = std::array::from_fn(|_| Bytes::new());
             chunks[0] = payload;
-            let (count, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
-            assert_eq!(count, expected);
+            let (count, bytes, pending) = bus.fill_tcp_batch(&mut commands, &mut chunks);
+            assert_eq!((count, bytes), (expected, expected * size));
             if size == 49152 {
                 assert_eq!(pending.unwrap().data.len(), size);
                 assert_eq!(commands.len(), 9 - count);
