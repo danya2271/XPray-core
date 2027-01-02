@@ -321,10 +321,12 @@ mod tests {
     use std::future::poll_fn;
     use std::{net::UdpSocket, os::unix::net::UnixDatagram};
 
+    type ReceiveBatch = Vec<(Vec<u8>, usize)>;
+
     #[derive(Debug)]
     struct BatchSocket {
         public: Arc<dyn AsyncUdpSocket>,
-        batch: Mutex<Option<Vec<(Vec<u8>, usize)>>>,
+        batch: Mutex<Option<ReceiveBatch>>,
     }
 
     impl AsyncUdpSocket for BatchSocket {
@@ -368,7 +370,7 @@ mod tests {
         }
     }
 
-    fn owner_with_batch(batch: Vec<(Vec<u8>, usize)>) -> ReceiveOwner {
+    fn owner_with_batch(batch: ReceiveBatch) -> ReceiveOwner {
         let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
         let local = raw.local_addr().unwrap();
         raw.set_nonblocking(true).unwrap();

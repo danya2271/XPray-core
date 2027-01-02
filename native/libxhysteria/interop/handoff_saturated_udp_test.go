@@ -1,4 +1,4 @@
-//go:build linux && xhysteria_native && xhysteria_interop && cgo
+//go:build linux && !android && xhysteria_native && xhysteria_interop && cgo
 
 package interop_test
 
