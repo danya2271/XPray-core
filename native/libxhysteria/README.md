@@ -511,7 +511,7 @@ Go allocation traffic does not establish a lower whole-process RSS.
 TCP writes are coalesced up to 16 KiB on both client and server;
 reads aggregate available QUIC chunks directly into bridge frames, without a
 per-flow scratch buffer or waiting to fill a frame. Each read batch holds at most
-eight chunks. Engine shutdown stops submissions,
+sixteen chunks. Engine shutdown stops submissions,
 wakes blocked operations and joins dispatchers and Rust. Arena ownership survives
 join until every outstanding Go/Rust payload lease is released. Go retains one
 Rust arena reference rather than making a CGO call for each payload; a finalizer
@@ -539,8 +539,16 @@ to 32 KiB and 64 KiB frames to 128 KiB. Nonstandard capacities are not retained
 in those pools.
 An explicit flow close resets its QUIC sending half so the peer releases stream
 credit promptly. `CloseWrite` still sends FIN and allows the response to finish.
+On the client, a peer's QUIC `STOP_SENDING` ends only the upload. The
+client still drains the response through FIN, unless Go closes the flow.
 The server classifies bidirectional streams before passing HTTP requests to
 HTTP/3; TCP streams do not accumulate in HTTP/3's request-completion table.
+Classification and TCP header parsing reuse the first QUIC chunk when the
+header fits. Only fragmented headers need assembly. Both sides preserve any
+payload following the header and pass owned request or static success bytes
+directly to Quinn. For incoming TCP and UDP flows the server shares the peer
+address across the session and publishes the metadata as slices on the shared
+bridge, or as one pre-sized buffer on the socket bridge.
 
 Each outbound lazily opens QUIC sessions shared across TCP and UDP flows with
 the same Xray instance, transport settings, and peer. Automatic sizing retains

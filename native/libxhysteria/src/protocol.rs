@@ -81,7 +81,13 @@ pub fn encode_tcp_request(address: &[u8], padding: &[u8]) -> Result<Vec<u8>, Err
     if address.is_empty() || address.len() > MAX_ADDRESS || padding.len() > MAX_PADDING {
         return Err(Error::Invalid("invalid TCP request lengths"));
     }
-    let mut output = Vec::with_capacity(18 + address.len() + padding.len());
+    // A fully filled Vec converts to Bytes without a separate allocation.
+    let length = varint_len(TCP_REQUEST)?
+        + varint_len(address.len() as u64)?
+        + address.len()
+        + varint_len(padding.len() as u64)?
+        + padding.len();
+    let mut output = Vec::with_capacity(length);
     write_varint(TCP_REQUEST, &mut output)?;
     write_varint(address.len() as u64, &mut output)?;
     output.extend_from_slice(address);
@@ -172,6 +178,21 @@ mod tests {
             assert_eq!(parse_tcp_response(&response[..end]), Err(Error::Incomplete));
         }
         assert!(parse_tcp_response(&response).unwrap().accepted);
+    }
+
+    #[test]
+    fn tcp_request_capacity_tracks_varint_boundaries() {
+        for len in [1, 63, 64, MAX_ADDRESS] {
+            for padding in [0, 63, 64, MAX_PADDING] {
+                let address = vec![b'a'; len];
+                let wire = encode_tcp_request(&address, &vec![0; padding]).unwrap();
+                assert_eq!(wire.len(), wire.capacity());
+                assert_eq!(
+                    parse_tcp_request(&wire).unwrap(),
+                    (address.as_slice(), wire.len())
+                );
+            }
+        }
     }
 
     #[test]

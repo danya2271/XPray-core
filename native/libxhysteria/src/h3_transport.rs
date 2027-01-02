@@ -1,8 +1,7 @@
 use crate::protocol;
-use bytes::{Buf, Bytes};
-use h3::quic::{self, RecvStream as _};
+use bytes::{Buf, Bytes, BytesMut};
+use h3::quic;
 use std::{
-    collections::VecDeque,
     future::poll_fn,
     task::{Context, Poll},
 };
@@ -11,12 +10,12 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 
 pub struct Replay {
     raw: h3_quinn::BidiStream<Bytes>,
-    prefix: VecDeque<Bytes>,
+    prefix: Bytes,
 }
 
 pub struct ReplayRecv<S = quinn::RecvStream> {
     raw: S,
-    prefix: VecDeque<Bytes>,
+    prefix: Bytes,
 }
 
 impl Replay {
@@ -50,18 +49,11 @@ impl ReplayRecv {
         &mut self,
         chunks: &mut [Bytes],
     ) -> std::result::Result<Option<usize>, quinn::ReadError> {
-        let mut count = 0;
-        for chunk in chunks.iter_mut() {
-            let Some(data) = self.prefix.pop_front() else {
-                break;
-            };
-            *chunk = data;
-            count += 1;
-        }
-        if count != 0 {
-            Ok(Some(count))
-        } else {
+        if self.prefix.is_empty() || chunks.is_empty() {
             self.raw.read_chunks(chunks).await
+        } else {
+            chunks[0] = std::mem::take(&mut self.prefix);
+            Ok(Some(1))
         }
     }
 }
@@ -72,20 +64,12 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ReplayRecv<S> {
         cx: &mut Context<'_>,
         buffer: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        let start = buffer.filled().len();
-        while buffer.remaining() != 0 {
-            let Some(mut data) = self.prefix.pop_front() else {
-                break;
-            };
-            let n = buffer.remaining().min(data.len());
-            buffer.put_slice(&data.split_to(n));
-            if !data.is_empty() {
-                self.prefix.push_front(data);
-            }
-        }
-        // Publish already buffered bytes before polling the underlying stream:
-        // a reset must not discard them, and a pending read adds no latency.
-        if buffer.filled().len() != start || buffer.remaining() == 0 {
+        // Publish buffered bytes before polling the underlying stream: a
+        // reset must not discard them, and a pending read adds no latency.
+        if !self.prefix.is_empty() || buffer.remaining() == 0 {
+            let n = buffer.remaining().min(self.prefix.len());
+            buffer.put_slice(&self.prefix[..n]);
+            self.prefix.advance(n);
             Poll::Ready(Ok(()))
         } else {
             std::pin::Pin::new(&mut self.raw).poll_read(cx, buffer)
@@ -99,8 +83,8 @@ impl quic::RecvStream for Replay {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<std::result::Result<Option<Bytes>, quic::StreamErrorIncoming>> {
-        if let Some(data) = self.prefix.pop_front() {
-            return Poll::Ready(Ok(Some(data)));
+        if !self.prefix.is_empty() {
+            return Poll::Ready(Ok(Some(std::mem::take(&mut self.prefix))));
         }
         self.raw.poll_data(cx)
     }
@@ -167,7 +151,7 @@ impl quic::BidiStream<Bytes> for Replay {
 
 pub struct HttpRecv {
     raw: h3_quinn::RecvStream,
-    prefix: VecDeque<Bytes>,
+    prefix: Bytes,
 }
 
 impl quic::RecvStream for HttpRecv {
@@ -177,8 +161,8 @@ impl quic::RecvStream for HttpRecv {
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<std::result::Result<Option<Bytes>, quic::StreamErrorIncoming>> {
-        if let Some(data) = self.prefix.pop_front() {
-            return Poll::Ready(Ok(Some(data)));
+        if !self.prefix.is_empty() {
+            return Poll::Ready(Ok(Some(std::mem::take(&mut self.prefix))));
         }
         self.raw.poll_data(context)
     }
@@ -209,7 +193,7 @@ macro_rules! open_streams {
             ) -> Poll<std::result::Result<Replay, quic::StreamErrorIncoming>> {
                 self.0.poll_open_bidi(cx).map_ok(|raw| Replay {
                     raw,
-                    prefix: VecDeque::new(),
+                    prefix: Bytes::new(),
                 })
             }
             fn poll_open_send(
@@ -260,45 +244,48 @@ pub async fn accept(connection: &mut h3_quinn::Connection) -> Result<Replay> {
     .await?;
     Ok(Replay {
         raw,
-        prefix: VecDeque::new(),
+        prefix: Bytes::new(),
     })
 }
 
-pub async fn classify(mut stream: Replay) -> Result<(Replay, bool)> {
-    let mut prefix = [0u8; 8];
-    let mut length = 0;
+// The common case is a complete header plus possibly the first payload in one
+// QUIC chunk. Keep its storage; only assemble headers fragmented across reads.
+pub(crate) fn append_header_chunk(header: Bytes, chunk: Bytes) -> Bytes {
+    if header.is_empty() {
+        return chunk;
+    }
+    let mut joined = BytesMut::from(header);
+    joined.extend_from_slice(&chunk);
+    joined.freeze()
+}
+
+async fn classify_prefix(raw: &mut impl quic::RecvStream<Buf = Bytes>) -> Result<(Bytes, bool)> {
+    let mut prefix = Bytes::new();
     loop {
-        let data = poll_fn(|cx| stream.raw.poll_data(cx))
+        let data = poll_fn(|cx| raw.poll_data(cx))
             .await?
             .ok_or("empty request stream")?;
-        let copied = data.len().min(8 - length);
-        prefix[length..length + copied].copy_from_slice(&data[..copied]);
-        length += copied;
-        stream.prefix.push_back(data);
-        match protocol::read_varint(&prefix[..length]) {
-            Ok((kind, _)) => return Ok((stream, kind == protocol::TCP_REQUEST)),
+        // Incomplete QUIC varints leave at most seven bytes to join.
+        prefix = append_header_chunk(prefix, data);
+        match protocol::read_varint(&prefix) {
+            Ok((kind, _)) => return Ok((prefix, kind == protocol::TCP_REQUEST)),
             Err(protocol::Error::Incomplete) => (),
             Err(error) => return Err(error.into()),
         }
     }
 }
 
-pub async fn write_raw<S: quic::SendStreamUnframed<Bytes>>(
-    stream: &mut S,
-    mut data: Bytes,
-) -> Result<()> {
-    while data.has_remaining() {
-        let written = poll_fn(|cx| stream.poll_send(cx, &mut data)).await?;
-        if written == 0 {
-            return Err("zero-byte stream write".into());
-        }
-    }
-    Ok(())
+pub async fn classify(mut stream: Replay) -> Result<(Replay, bool)> {
+    let (prefix, tcp) = classify_prefix(&mut stream.raw).await?;
+    stream.prefix = prefix;
+    Ok((stream, tcp))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h3::quic::RecvStream as _;
+    use std::collections::VecDeque;
     use tokio::io::AsyncReadExt;
 
     struct Chunks(VecDeque<Poll<std::result::Result<Option<Bytes>, quic::StreamErrorIncoming>>>);
@@ -307,9 +294,13 @@ mod tests {
         type Buf = Bytes;
         fn poll_data(
             &mut self,
-            _: &mut Context<'_>,
+            cx: &mut Context<'_>,
         ) -> Poll<std::result::Result<Option<Bytes>, quic::StreamErrorIncoming>> {
-            self.0.pop_front().unwrap_or(Poll::Ready(Ok(None)))
+            let result = self.0.pop_front().unwrap_or(Poll::Ready(Ok(None)));
+            if result.is_pending() {
+                cx.waker().wake_by_ref();
+            }
+            result
         }
         fn stop_sending(&mut self, _: u64) {
             unreachable!()
@@ -336,12 +327,40 @@ mod tests {
                 }
                 Poll::Ready(Ok(None)) => Poll::Ready(Ok(())),
                 Poll::Ready(Err(error)) => Poll::Ready(Err(std::io::Error::other(error))),
-                Poll::Pending => {
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                }
+                Poll::Pending => Poll::Pending,
             }
         }
+    }
+
+    #[tokio::test]
+    async fn classifier_replays_tcp_and_http_prefixes_without_reading_ahead() {
+        for (wire, tcp) in [
+            (Bytes::from_static(b"\x44\x01target"), true),
+            (Bytes::from_static(b"\x01headers"), false),
+            (Bytes::from_static(b"\xc0\0\0\0\0\0\x04\x01target"), true),
+        ] {
+            let mut chunks = Chunks(VecDeque::from([Poll::Ready(Ok(Some(wire.clone())))]));
+            let (prefix, kind) = classify_prefix(&mut chunks).await.unwrap();
+            assert_eq!(kind, tcp);
+            assert_eq!(prefix.as_ptr(), wire.as_ptr());
+            assert_eq!(prefix, wire);
+            let (_, width) = protocol::read_varint(&wire).unwrap();
+            for i in 1..width {
+                let mut chunks = Chunks(VecDeque::from([
+                    Poll::Ready(Ok(Some(wire.slice(..i)))),
+                    Poll::Pending,
+                    Poll::Ready(Ok(Some(wire.slice(i..)))),
+                ]));
+                assert_eq!(
+                    classify_prefix(&mut chunks).await.unwrap(),
+                    (wire.clone(), tcp)
+                );
+            }
+        }
+        let mut short = Chunks(VecDeque::from([Poll::Ready(Ok(Some(Bytes::from_static(
+            b"\x44",
+        ))))]));
+        assert!(classify_prefix(&mut short).await.is_err());
     }
 
     #[tokio::test]
@@ -353,7 +372,7 @@ mod tests {
                 Poll::Pending,
                 Poll::Ready(Ok(Some(Bytes::from_static(b"kl")))),
             ])),
-            prefix: VecDeque::from([Bytes::from_static(b"header-tail")]),
+            prefix: Bytes::from_static(b"header-tail"),
         };
         let mut short = [0; 4];
         assert_eq!(reader.read(&mut short).await.unwrap(), 4);
@@ -375,7 +394,7 @@ mod tests {
                     error_code: 42,
                 })),
             ])),
-            prefix: VecDeque::from([Bytes::from_static(b"prefix")]),
+            prefix: Bytes::from_static(b"prefix"),
         };
         let mut buffer = [0; 64];
         let n = reader.read(&mut buffer).await.unwrap();
