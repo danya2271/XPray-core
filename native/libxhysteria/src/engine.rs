@@ -1583,8 +1583,6 @@ async fn relay_client_tcp(
         }
     }
     drop(response);
-    let stopped = tx.stopped();
-    let up = relay_tcp_upload(&mut tx, &mut commands, &bus, id);
     let down = async {
         let mut chunks = std::array::from_fn::<_, 16, _>(|_| Bytes::new());
         let mut budget = 0;
@@ -1603,10 +1601,47 @@ async fn relay_client_tcp(
         bus.send(Frame::new(FIN, id, Bytes::new())).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     };
-    relay_tcp_until_stopped(
-        async { tokio::try_join!(up, down)?; Ok(()) },
-        stopped,
-    ).await
+    tokio::pin!(down);
+    {
+        let up = relay_client_upload(tx, &mut commands, &bus, id);
+        tokio::pin!(up);
+        tokio::select! {
+            result = &mut up => result?,
+            result = &mut down => {
+                result?;
+                return up.await;
+            }
+        }
+    }
+    // After local FIN or peer STOP, keep the command receiver alive for Go
+    // CLOSE. Do not issue more write credits for data racing with STOP.
+    tokio::select! {
+        result = down => result,
+        _ = async { while commands.recv().await.is_some() {} } => Err("Go flow closed".into()),
+    }
+}
+
+// A Hysteria server (e.g. sing-box) can cancel reads before its response FIN
+// reaches us. STOP_SENDING concerns only the upload. Dropping tx here lets
+// Quinn reset that half without cancelling reads or pending bridge publishes.
+async fn relay_client_upload(
+    mut tx: quinn::SendStream,
+    commands: &mut mpsc::Receiver<Frame>,
+    bus: &Bus,
+    id: u64,
+) -> Result<()> {
+    let stopped = tx.stopped();
+    tokio::select! {
+        result = stopped => {
+            result?;
+            Ok(())
+        }
+        result = relay_tcp_upload(&mut tx, commands, bus, id) => match result {
+            // A concurrent write can observe STOP before stopped() is polled.
+            Err(err) if matches!(err.downcast_ref::<quinn::WriteError>(), Some(quinn::WriteError::Stopped(_))) => Ok(()),
+            other => other,
+        },
+    }
 }
 
 async fn relay_server_tcp(
